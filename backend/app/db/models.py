@@ -117,6 +117,10 @@ class Order(Base):
     is_vision_test_required = Column(Boolean, default=False)
     
     notes = Column(Text, nullable=True)
+    payment_status = Column(String(50), default="Pending") # Pending, Paid, Failed
+    payment_method = Column(String(50), default="Cash on Delivery") # Cash on Delivery, Store Direct UPI, Store POS Card
+    transaction_id = Column(String(100), nullable=True)
+    paid_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     shop = relationship("Shop", back_populates="orders")
@@ -152,9 +156,19 @@ class Appointment(Base):
     has_prescription = Column(Boolean, default=False)
     prescription_file = Column(String(500), nullable=True)
     prescription_data_json = Column(Text, nullable=True) # JSON of SPH, CYL, AXIS, ADD for OD/OS
+    raw_ocr_json = Column(Text, nullable=True)
+    verification_status = Column(String(50), default="Awaiting Customer Confirmation")
+    verified_by_doctor_id = Column(Integer, ForeignKey("doctors.id"), nullable=True)
+    verified_by_doctor_name = Column(String(150), nullable=True)
+    verified_at = Column(DateTime, nullable=True)
     
     # Final chosen frame from trial
     final_selected_frame_id = Column(String(100), nullable=True)
+    payment_status = Column(String(50), default="Pending") # Pending, Paid, Waived
+    payment_method = Column(String(50), default="Cash on Visit") # Cash on Visit, Store Direct UPI, Waived
+    consultation_fee = Column(Float, default=250.0)
+    paid_at = Column(DateTime, nullable=True)
+    transaction_id = Column(String(100), nullable=True)
     
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
@@ -172,7 +186,7 @@ class Appointment(Base):
     face_analysis_summary = Column(Text, nullable=True)
     selected_frames_json = Column(Text, nullable=True) # JSON list of selected frames for home visit trial (max 10)
 
-    doctor = relationship("Doctor", back_populates="appointments")
+    doctor = relationship("Doctor", back_populates="appointments", foreign_keys=[doctor_id])
     shop = relationship("Shop", back_populates="appointments")
 
 class Doctor(Base):
@@ -195,7 +209,7 @@ class Doctor(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     shop = relationship("Shop", back_populates="doctors")
-    appointments = relationship("Appointment", back_populates="doctor")
+    appointments = relationship("Appointment", back_populates="doctor", foreign_keys="[Appointment.doctor_id]")
 
 class FrameView(Base):
     __tablename__ = "frame_views"
@@ -230,10 +244,12 @@ class CartItem(Base):
     product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
     quantity = Column(Integer, default=1)
     selected_for_trial = Column(Boolean, default=False)
+    requirement_id = Column(Integer, ForeignKey("customer_requirements.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     customer = relationship("Customer", back_populates="cart_items")
     product = relationship("Product", back_populates="cart_items")
+    requirement = relationship("CustomerRequirement")
 
 class CustomerNotification(Base):
     __tablename__ = "notifications"
@@ -249,3 +265,140 @@ class CustomerNotification(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     customer = relationship("Customer", back_populates="notifications")
+
+class AppointmentReceipt(Base):
+    __tablename__ = "appointment_receipts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    receipt_number = Column(String(60), unique=True, index=True, nullable=False) # e.g. "ACR-20261125-98214"
+    appointment_id = Column(Integer, ForeignKey("appointments.id", ondelete="CASCADE"), nullable=False, index=True)
+    appointment_code = Column(String(50), index=True, nullable=False) # e.g. "ER-2026-38937"
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    doctor_id = Column(Integer, ForeignKey("doctors.id"), nullable=True, index=True)
+
+    customer_name = Column(String(150), nullable=False)
+    customer_phone = Column(String(25), nullable=False)
+    customer_email = Column(String(150), nullable=True)
+
+    shop_name = Column(String(150), nullable=False)
+    shop_phone = Column(String(25), nullable=True)
+    shop_email = Column(String(150), nullable=True)
+    shop_address = Column(Text, nullable=True)
+
+    optometrist_name = Column(String(150), nullable=True)
+    appointment_date = Column(String(20), nullable=False)
+    appointment_time = Column(String(20), nullable=False)
+    service_type = Column(String(100), nullable=False)
+    appointment_location = Column(Text, nullable=True)
+    confirmation_date = Column(DateTime, default=datetime.datetime.utcnow)
+    appointment_status = Column(String(50), default="Confirmed")
+    
+    version = Column(Integer, default=1)
+    reschedule_history = Column(Text, nullable=True)
+    notes = Column(Text, nullable=True)
+
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    appointment = relationship("Appointment")
+    customer = relationship("Customer")
+    shop = relationship("Shop")
+    doctor = relationship("Doctor")
+
+class PaymentReceipt(Base):
+    __tablename__ = "payment_receipts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    receipt_number = Column(String(60), unique=True, index=True, nullable=False) # e.g. "PR-20261125-48192"
+    receipt_type = Column(String(30), default="Order") # "Order" or "Appointment"
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=True, index=True)
+    order_number = Column(String(50), nullable=True, index=True)
+    appointment_id = Column(Integer, ForeignKey("appointments.id"), nullable=True, index=True)
+    appointment_code = Column(String(50), nullable=True, index=True)
+
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+
+    customer_name = Column(String(150), nullable=False)
+    customer_phone = Column(String(25), nullable=False)
+    customer_email = Column(String(150), nullable=True)
+
+    shop_name = Column(String(150), nullable=False)
+    shop_phone = Column(String(25), nullable=True)
+    shop_email = Column(String(150), nullable=True)
+    shop_address = Column(Text, nullable=True)
+
+    description = Column(Text, nullable=False)
+    amount = Column(Float, nullable=False)
+    currency = Column(String(10), default="₹")
+    payment_method = Column(String(50), default="Cash on Delivery") # "Cash on Delivery", "Cash on Visit", "Store Direct UPI", "Store POS Card"
+    transaction_id = Column(String(100), nullable=True)
+    payment_status = Column(String(30), default="Pending") # "Pending", "Paid", "Failed"
+    paid_at = Column(DateTime, nullable=True)
+    cash_collected_by = Column(String(150), nullable=True)
+    notes = Column(Text, nullable=True)
+
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    customer = relationship("Customer")
+    shop = relationship("Shop")
+    order = relationship("Order")
+    appointment = relationship("Appointment")
+
+class LensProduct(Base):
+    __tablename__ = "lens_products"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    lens_code = Column(String(50), nullable=False)
+    name = Column(String(150), nullable=False)
+    lens_type = Column(String(100), nullable=False) # "single_vision", "computer", "reading", "progressive", "photochromic", "polarized"
+    coating = Column(String(150), nullable=False)
+    price = Column(Float, nullable=False)
+    stock_quantity = Column(Integer, default=50)
+    is_active = Column(Boolean, default=True)
+    description = Column(Text, nullable=True)
+    suitability = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    shop = relationship("Shop")
+
+class CustomerRequirement(Base):
+    __tablename__ = "customer_requirements"
+
+    id = Column(Integer, primary_key=True, index=True)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False, index=True)
+    selected_purposes_json = Column(Text, nullable=False)
+    existing_prescription_status = Column(String(100), nullable=False)
+    prescription_date = Column(String(50), nullable=True)
+    prescription_entry_type = Column(String(50), nullable=True) # "upload", "manual", "book_test", "none"
+    prescription_file_url = Column(String(500), nullable=True)
+    manual_prescription_json = Column(Text, nullable=True)
+    raw_ocr_json = Column(Text, nullable=True)
+    ocr_quality_json = Column(Text, nullable=True)
+    ocr_status = Column(String(50), default="Pending")
+    is_confirmed_by_customer = Column(Boolean, default=False)
+    customer_confirmed_at = Column(DateTime, nullable=True)
+    verification_status = Column(String(50), default="Awaiting Customer Confirmation")
+    verified_by_doctor_id = Column(Integer, ForeignKey("doctors.id"), nullable=True)
+    verified_by_doctor_name = Column(String(150), nullable=True)
+    verified_at = Column(DateTime, nullable=True)
+    doctor_verification_notes = Column(Text, nullable=True)
+    selected_lens_preferences_json = Column(Text, nullable=False)
+    recommended_lens_id = Column(Integer, ForeignKey("lens_products.id"), nullable=True)
+    recommended_lens_name = Column(String(150), nullable=True)
+    is_vision_test_requested = Column(Boolean, default=False)
+    preferred_test_date = Column(String(50), nullable=True)
+    preferred_test_time = Column(String(50), nullable=True)
+    is_frame_trial_requested = Column(Boolean, default=False)
+    selected_cart_product_ids_json = Column(Text, nullable=True)
+    target_shop_id = Column(Integer, ForeignKey("shops.id"), nullable=True, index=True)
+    status = Column(String(50), default="Saved")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    customer = relationship("Customer")
+    shop = relationship("Shop")
+    recommended_lens = relationship("LensProduct")

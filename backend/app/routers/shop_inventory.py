@@ -1,4 +1,5 @@
 import os
+import re
 import datetime
 import io
 import csv
@@ -10,7 +11,7 @@ from typing import Optional, List
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from ..db.database import get_db
-from ..db.models import Shop, Product, Order, Customer, CustomerFramePick, Appointment, Doctor, FrameView, CustomerNotification, CartItem
+from ..db.models import Shop, Product, Order, Customer, CustomerFramePick, Appointment, Doctor, FrameView, CustomerNotification, CartItem, CustomerRequirement, LensProduct
 from .shop_auth import get_current_shop, hash_password
 
 router = APIRouter(prefix="/api/shop", tags=["Shop Inventory & Dashboard"])
@@ -18,6 +19,33 @@ router = APIRouter(prefix="/api/shop", tags=["Shop Inventory & Dashboard"])
 # UPLOADS FOLDER FOR PRODUCT IMAGES
 UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data", "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+# Exact normalized token mappings - strictly no substring search
+HEADER_MAPPINGS = {
+    'brand': {'brandname', 'brand'},
+    'name': {'productname', 'framename', 'producttitle', 'title'},
+    'pid': {'framemodel', 'framemodelproductid', 'modelid', 'model', 'productid', 'productcode', 'framecode', 'code'},
+    'description': {'description', 'productdescription', 'desc', 'details'},
+    'price': {'price', 'mrp', 'cost', 'unitprice', 'rate'},
+    'material': {'material', 'framematerial'},
+    'color': {'colour', 'color', 'framecolour', 'framecolor'},
+    'shape': {'frameshape', 'shape'},
+    'dimensions': {'framedimensions', 'dimensions', 'dimension', 'size', 'framesize'},
+    'lens_w': {'lenswidthmm', 'lenswidth', 'lensw', 'lenswidthinmm', 'lenswidtha'},
+    'bridge_w': {'bridgewidthmm', 'bridgewidth', 'bridgew', 'bridgewidthinmm', 'bridgedbl'},
+    'temple_l': {'templelengthmm', 'templelength', 'templel', 'templelengthinmm'},
+    'stock': {'stockquantity', 'stock', 'quantity', 'qty', 'stockqty'},
+    'image': {'productimagereference', 'productimage', 'imagereference', 'imageurl', 'image', 'frontimage', 'frontimg', 'imagepath'},
+    'frame_type': {'frametype', 'type', 'rim'},
+    'gender': {'gender', 'gendercategory'}
+}
+
+# Positional fallback ONLY if standard 14 template columns were provided
+STANDARD_14_EXACT = [
+    "brand", "name", "pid", "description", "price",
+    "material", "color", "shape", "dimensions",
+    "lens_w", "bridge_w", "temple_l", "stock", "image"
+]
 
 class ProductCreateRequest(BaseModel):
     product_id: Optional[str] = None
@@ -140,6 +168,7 @@ def get_dashboard_stats(current_shop: Shop = Depends(get_current_shop), db: Sess
     total_customers = db.query(func.count(Customer.id)).scalar() or 0
 
     return {
+        "shop_id": current_shop.id,
         "shop_name": current_shop.shop_name,
         "owner_name": current_shop.owner_name,
         "total_products": total_products,
@@ -197,10 +226,13 @@ def list_shop_products(
     products = query.order_by(Product.created_at.desc()).all()
 
     return {
+        "shop_id": current_shop.id,
+        "shop_name": current_shop.shop_name,
         "total": len(products),
         "products": [
             {
                 "id": p.id,
+                "shop_id": p.shop_id,
                 "product_id": p.product_id,
                 "brand": p.brand,
                 "name": p.name,
@@ -367,7 +399,7 @@ def update_product_stock(id: int, req: StockUpdate, current_shop: Shop = Depends
 @router.get("/template")
 def download_template(format: str = Query("csv", pattern="^(csv|xlsx)$")):
     headers = [
-        "Brand Name", "Product Name", "Frame Model (Product ID)", "Description", "Price",
+        "Brand Name", "Product Name", "Frame Model", "Description", "Price",
         "Material", "Colour", "Frame Shape", "Frame Dimensions", "Lens Width (mm)",
         "Bridge Width (mm)", "Temple Length (mm)", "Stock Quantity", "Product Image Reference"
     ]
@@ -375,7 +407,7 @@ def download_template(format: str = Query("csv", pattern="^(csv|xlsx)$")):
         "Ray-Ban", "Classic Round Acetate", "RB-3447-01",
         "Handcrafted premium round optical spectacles with high-clarity acetate rim.",
         "2499", "Acetate", "Black", "Round", "50-18-140", "50", "18", "140", "15",
-        "/frames/frame_001.svg"
+        "/frames/kaggle/0_mt6960_0.png"
     ]
 
     if format == "csv":
@@ -435,39 +467,41 @@ async def bulk_upload_frames(
     if not rows or len(rows) < 2:
         raise HTTPException(status_code=400, detail="Uploaded file is empty or missing data rows.")
 
-    header = [str(c or "").strip().lower() for c in rows[0]]
+    raw_headers = [str(c or "").strip() for c in rows[0]]
     data_rows = rows[1:]
 
-    # Map headers to indices
-    def find_idx(keywords):
-        for i, h in enumerate(header):
-            if any(k in h for k in keywords):
-                return i
-        return None
+    def norm(s):
+        return re.sub(r'[^a-z0-9]', '', str(s or '').lower())
 
-    idx_pid = find_idx(["frame model", "product id", "product_id", "model", "code", "id"])
-    idx_brand = find_idx(["brand name", "brand"])
-    idx_name = find_idx(["product name", "frame name", "name", "title"])
-    idx_shape = find_idx(["frame shape", "shape"])
-    idx_material = find_idx(["material"])
-    idx_color = find_idx(["colour", "color"])
-    idx_type = find_idx(["frame type", "type", "rim"])
-    idx_size = find_idx(["frame dimensions", "dimensions", "size"])
-    idx_lens_w = find_idx(["lens width", "lens_w", "lens"])
-    idx_bridge_w = find_idx(["bridge width", "bridge_w", "bridge"])
-    idx_temple_l = find_idx(["temple length", "temple_l", "temple"])
-    idx_price = find_idx(["price", "cost", "mrp"])
-    idx_stock = find_idx(["stock quantity", "stock", "qty"])
-    idx_gender = find_idx(["gender category", "gender"])
-    idx_desc = find_idx(["product description", "description", "desc"])
-    idx_front_img = find_idx(["product image reference", "front image", "image reference", "image url", "image", "front_img"])
-    idx_side_img = find_idx(["side image", "side_img"])
-    idx_angled_img = find_idx(["angled image", "angled_img"])
+    norm_headers = [norm(h) for h in raw_headers]
 
-    if (idx_name is None and idx_pid is None) or idx_price is None:
+    col_map = {}
+    for i, nh in enumerate(norm_headers):
+        for field, valid_tokens in HEADER_MAPPINGS.items():
+            if nh in valid_tokens and field not in col_map:
+                col_map[field] = i
+                break
+
+    # Positional fallback ONLY if standard 14 template columns were provided
+    if len(col_map) < 4 and len(raw_headers) >= 14:
+        for idx, fld in enumerate(STANDARD_14_EXACT):
+            col_map.setdefault(fld, idx)
+
+    # Verify mandatory columns
+    missing_cols = []
+    if 'brand' not in col_map:
+        missing_cols.append("Brand Name")
+    if 'name' not in col_map:
+        missing_cols.append("Product Name")
+    if 'pid' not in col_map:
+        missing_cols.append("Frame Model")
+    if 'price' not in col_map:
+        missing_cols.append("Price")
+
+    if missing_cols:
         raise HTTPException(
             status_code=400,
-            detail="Mandatory columns missing: Product Name (or Frame Model) and Price are required in CSV header."
+            detail=f"Required column(s) missing from header: {', '.join(missing_cols)}. Please use the 14 verified headers from the template."
         )
 
     existing_pids = set(
@@ -479,79 +513,121 @@ async def bulk_upload_frames(
     seen_in_batch = set()
 
     for row_num, row in enumerate(data_rows, start=2):
-        if not any(row):
+        if not any(str(c or '').strip() for c in row):
             continue
 
-        def get_val(idx, default=""):
+        def get_val(key, default=""):
+            idx = col_map.get(key)
             if idx is not None and idx < len(row):
                 v = row[idx]
-                return str(v).strip() if v is not None else default
+                if v is not None:
+                    s = str(v).strip()
+                    if s != "":
+                        return s
             return default
 
-        brand = get_val(idx_brand, "EyeReach")
-        name = get_val(idx_name)
-        pid = get_val(idx_pid)
-        if not pid and name:
-            pid = f"{brand[:3].upper()}-{abs(hash(name)) % 10000:04d}"
+        brand = get_val('brand')
+        name = get_val('name')
+        pid = get_val('pid')
+        raw_price = get_val('price')
+        raw_stock = get_val('stock', '1')
+        material = get_val('material', 'Acetate')
+        color = get_val('color', 'Black')
+        shape = get_val('shape', 'Round')
+        dimensions = get_val('dimensions', '')
+        desc = get_val('description', '')
+        image_ref = get_val('image', '')
+        frame_type = get_val('frame_type', 'Full Rim')
+        gender = get_val('gender', 'Unisex')
 
-        shape = get_val(idx_shape, "Round")
-        material = get_val(idx_material, "Acetate")
-        color = get_val(idx_color, "Black")
-        frame_type = get_val(idx_type, "Full Rim")
-        size = get_val(idx_size, "50-18-140")
-        gender = get_val(idx_gender, "Unisex")
-        desc = get_val(idx_desc, "")
-        front_img = get_val(idx_front_img, "/frames/frame_001.svg")
-        side_img = get_val(idx_side_img, front_img)
-        angled_img = get_val(idx_angled_img, front_img)
-
-        # Validations
-        if not pid:
-            errors.append({"row": row_num, "error": "Missing Frame Model / Product ID."})
-            continue
-
-        if pid in seen_in_batch:
-            errors.append({"row": row_num, "error": f"Duplicate Product ID / Model '{pid}' within upload file."})
-            continue
-
-        if pid in existing_pids:
-            errors.append({"row": row_num, "error": f"Duplicate Product ID / Model '{pid}' already exists in your inventory."})
+        # Row validations
+        if not brand:
+            errors.append({"row": row_num, "error": "Missing required 'Brand Name'."})
             continue
 
         if not name:
-            errors.append({"row": row_num, "error": f"Missing Product Name for frame model '{pid}'."})
+            errors.append({"row": row_num, "error": f"Missing required 'Product Name' for row {row_num}."})
             continue
 
-        # Price validation
+        if not pid:
+            errors.append({"row": row_num, "error": f"Missing required 'Frame Model' for '{name}'."})
+            continue
+
+        if pid in seen_in_batch:
+            errors.append({"row": row_num, "error": f"Duplicate Frame Model '{pid}' appears multiple times in upload file."})
+            continue
+
+        if pid in existing_pids:
+            errors.append({"row": row_num, "error": f"Frame Model '{pid}' already exists in your optical store inventory."})
+            continue
+
+        if not raw_price:
+            errors.append({"row": row_num, "error": f"Missing Price for Frame Model '{pid}'."})
+            continue
+
         try:
-            raw_p = get_val(idx_price)
-            price_val = float(raw_p.replace("₹", "").replace(",", "").strip())
+            clean_p = str(raw_price).replace("₹", "").replace("$", "").replace(",", "").strip()
+            price_val = float(clean_p)
             if price_val < 0:
-                errors.append({"row": row_num, "error": "Price cannot be negative."})
+                errors.append({"row": row_num, "error": f"Price cannot be negative for Frame Model '{pid}'."})
                 continue
         except Exception:
-            errors.append({"row": row_num, "error": f"Invalid price format '{get_val(idx_price)}'."})
+            errors.append({"row": row_num, "error": f"Invalid price format '{raw_price}' for Frame Model '{pid}'. Must be a valid numeric price."})
             continue
 
-        # Stock validation
         try:
-            raw_s = get_val(idx_stock, "1")
-            stock_val = int(float(raw_s))
+            clean_s = str(raw_stock).replace(",", "").strip()
+            stock_val = int(float(clean_s))
+            if stock_val < 0:
+                errors.append({"row": row_num, "error": f"Stock Quantity cannot be negative for Frame Model '{pid}'."})
+                continue
         except Exception:
-            stock_val = 1
+            errors.append({"row": row_num, "error": f"Invalid Stock Quantity '{raw_stock}' for Frame Model '{pid}'. Must be an integer."})
+            continue
 
-        # Float dims
-        def parse_dim(idx):
-            try:
-                v = get_val(idx)
-                return float(v) if v else None
-            except Exception:
-                return None
+        # Dimension parsing & preservation
+        def parse_dim(key):
+            raw_v = get_val(key)
+            if raw_v:
+                try:
+                    clean_v = re.sub(r'[^0-9.]', '', str(raw_v))
+                    if clean_v:
+                        return float(clean_v)
+                except Exception:
+                    pass
+            return None
 
-        lw = parse_dim(idx_lens_w)
-        bw = parse_dim(idx_bridge_w)
-        tl = parse_dim(idx_temple_l)
-        fw = (2 * lw + bw) if (lw and bw) else 125.0
+        lw = parse_dim('lens_w')
+        bw = parse_dim('bridge_w')
+        tl = parse_dim('temple_l')
+
+        # If individual mm are missing but Frame Dimensions string is present (e.g. "50-18-140")
+        if (lw is None or bw is None or tl is None) and dimensions:
+            dim_parts = re.findall(r'\d+', str(dimensions))
+            if len(dim_parts) >= 3:
+                if lw is None:
+                    lw = float(dim_parts[0])
+                if bw is None:
+                    bw = float(dim_parts[1])
+                if tl is None:
+                    tl = float(dim_parts[2])
+
+        # If individual mm are present but Frame Dimensions is empty
+        if not dimensions and lw and bw and tl:
+            dimensions = f"{int(lw)}-{int(bw)}-{int(tl)}"
+        elif not dimensions:
+            dimensions = f"{int(lw or 50)}-{int(bw or 18)}-{int(tl or 140)}"
+
+        fw = (2 * lw + bw) if (lw and bw) else 135.0
+
+        if not desc:
+            desc = f"{brand} {name} - Premium {shape} spectacles in {material} {color}."
+
+        front_img = image_ref
+        if not front_img:
+            front_img = "/frames/kaggle/0_mt6960_0.png"
+        side_img = front_img
+        angled_img = front_img
 
         p = Product(
             product_id=pid,
@@ -562,7 +638,7 @@ async def bulk_upload_frames(
             material=material,
             color=color,
             frame_type=frame_type,
-            size=size,
+            size=dimensions,
             lens_width_mm=lw,
             bridge_width_mm=bw,
             temple_length_mm=tl,
@@ -570,10 +646,13 @@ async def bulk_upload_frames(
             price=price_val,
             stock_quantity=stock_val,
             gender_category=gender,
-            description=desc or f"{brand} {name} - Premium {shape} spectacles in {material} {color}.",
+            description=desc,
             front_image=front_img,
             side_image=side_img,
-            angled_image=angled_img
+            angled_image=angled_img,
+            view_count=0,
+            selection_count=0,
+            is_active=True
         )
         imported_products.append(p)
         seen_in_batch.add(pid)
@@ -582,6 +661,8 @@ async def bulk_upload_frames(
     if imported_products:
         db.add_all(imported_products)
         db.commit()
+        for p in imported_products:
+            db.refresh(p)
 
     return {
         "status": "success" if imported_products else "error",
@@ -589,7 +670,7 @@ async def bulk_upload_frames(
         "imported_count": len(imported_products),
         "error_count": len(errors),
         "errors": errors,
-        "message": f"Successfully imported {len(imported_products)} frames into your inventory."
+        "message": f"Successfully imported {len(imported_products)} frames into your inventory." if imported_products else "No frames were imported. Please check row validation errors below."
     }
 
 # ----------------- ORDERS & CUSTOMERS VIEW -----------------
@@ -599,8 +680,121 @@ def list_shop_orders(current_shop: Shop = Depends(get_current_shop), db: Session
     if getattr(current_shop, "_caller_role", None) == "optometrist":
         raise HTTPException(status_code=403, detail="Optometrist accounts are restricted from viewing shop commercial orders.")
     orders = db.query(Order).filter(Order.shop_id == current_shop.id).order_by(Order.created_at.desc()).all()
-    return [
-        {
+    
+    order_items = []
+    for o in orders:
+        # Find any linked CustomerRequirement explicitly for this order's product
+        candidate_reqs = db.query(CustomerRequirement).filter(
+            CustomerRequirement.customer_id == o.customer_id,
+            CustomerRequirement.target_shop_id == current_shop.id
+        ).order_by(CustomerRequirement.created_at.desc()).all()
+
+        req = None
+        for cr in candidate_reqs:
+            if cr.selected_cart_product_ids_json:
+                try:
+                    p_ids = json.loads(cr.selected_cart_product_ids_json)
+                    if isinstance(p_ids, list) and (o.product_id in p_ids or str(o.product_id) in [str(x) for x in p_ids]):
+                        req = cr
+                        break
+                except Exception:
+                    pass
+        if not req and candidate_reqs:
+            req = candidate_reqs[0]
+
+        # Find any linked Appointment for this customer and shop
+        appt = db.query(Appointment).filter(
+            Appointment.shop_id == current_shop.id,
+            (Appointment.mobile_number == o.customer_phone) | (Appointment.email == o.customer_email)
+        ).order_by(Appointment.created_at.desc()).first()
+
+        # Vision test date & time (prioritize order notes specific to this product)
+        v_date = None
+        v_time = None
+        is_vt_req = o.is_vision_test_required
+        if o.notes and "[Vision Test:" in o.notes:
+            is_vt_req = True
+            try:
+                vt_m = re.search(r"\[Vision Test:\s*([^\]]+)\]", o.notes)
+                if vt_m:
+                    val = vt_m.group(1).strip()
+                    if " at " in val:
+                        v_date, v_time = val.split(" at ")[0].strip(), val.split(" at ")[1].strip()
+                    elif val != "Required":
+                        v_date = val
+            except Exception:
+                pass
+        elif is_vt_req:
+            v_date = (req.preferred_test_date if req else None) or (appt.appointment_date if appt else None)
+            v_time = (req.preferred_test_time if req else None) or (appt.appointment_time if appt else None)
+
+        # Glasses purpose (prioritize order notes specific to this product)
+        purpose = ""
+        if o.notes and "[Purpose:" in o.notes:
+            try:
+                p_m = re.search(r"\[Purpose:\s*([^\]]+)\]", o.notes)
+                if p_m:
+                    purpose = p_m.group(1).strip()
+            except Exception:
+                pass
+        if not purpose and req and req.selected_purposes_json:
+            try:
+                p_data = json.loads(req.selected_purposes_json)
+                if isinstance(p_data, dict):
+                    purpose = ", ".join(p_data.get("purposes", []))
+                elif isinstance(p_data, list):
+                    purpose = ", ".join(p_data)
+            except Exception:
+                purpose = str(req.selected_purposes_json)
+        if not purpose:
+            purpose = "Standard / Daily use"
+
+        # Recent prescription status (prioritize order notes specific to this product)
+        has_recent_rx = "Not specified"
+        if o.notes and "[Recent Rx:" in o.notes:
+            try:
+                r_m = re.search(r"\[Recent Rx:\s*([^\]]+)\]", o.notes)
+                if r_m:
+                    has_recent_rx = r_m.group(1).strip()
+            except Exception:
+                pass
+        if has_recent_rx == "Not specified" and req:
+            if req.prescription_date:
+                has_recent_rx = req.prescription_date
+            elif req.existing_prescription_status == "yes_existing":
+                has_recent_rx = "Yes (within 3 months)"
+            elif req.existing_prescription_status in ["no_prescription", "no_old", "older_unsure"]:
+                has_recent_rx = "No (Vision test requested)"
+        elif has_recent_rx == "Not specified":
+            if o.has_prescription or o.prescription_url or o.prescription_text:
+                has_recent_rx = "Yes (within 3 months)"
+            elif o.is_vision_test_required or v_date:
+                has_recent_rx = "No (Vision test requested)"
+
+        # Prescription text / details
+        rx_dict = None
+        raw_rx_text = o.prescription_text or (req.manual_prescription_json if req else None)
+        if raw_rx_text:
+            try:
+                rx_dict = json.loads(raw_rx_text) if isinstance(raw_rx_text, str) and (raw_rx_text.startswith("{") or raw_rx_text.startswith("[")) else {"raw": raw_rx_text}
+            except Exception:
+                rx_dict = {"raw": raw_rx_text}
+
+        rx_file_url = o.prescription_url or (req.prescription_file_url if req else None)
+
+        # Customer notes
+        extra_notes = ""
+        if o.notes and "[Notes:" in o.notes:
+            try:
+                n_m = re.search(r"\[Notes:\s*([^\]]+)\]", o.notes)
+                if n_m:
+                    extra_notes = n_m.group(1).strip()
+            except Exception:
+                pass
+        if not extra_notes and req and req.doctor_verification_notes:
+            extra_notes = req.doctor_verification_notes
+
+        order_items.append({
             "id": o.id,
             "order_number": o.order_number,
             "customer_name": o.customer_name,
@@ -613,25 +807,33 @@ def list_shop_orders(current_shop: Shop = Depends(get_current_shop), db: Session
             "product_image": o.product.front_image if o.product else None,
             "brand": o.product.brand if o.product else "EyeReach",
             "frame_model": o.product.product_id if o.product else o.product_code,
-            "color": o.product.color if o.product else None,
-            "material": o.product.material if o.product else None,
+            "color": o.product.color if o.product else "Standard",
+            "material": o.product.material if o.product else "Acetate",
             "dimensions": f"{int(o.product.lens_width_mm or 50)}-{int(o.product.bridge_width_mm or 18)}-{int(o.product.temple_length_mm or 140)} mm" if (o.product and o.product.lens_width_mm) else (o.product.size if o.product else "Standard (50-18-140 mm)"),
             "quantity": o.quantity,
             "unit_price": o.unit_price,
             "total_amount": o.total_amount,
-            "payment_status": "Paid (Online)" if o.status in ["Confirmed", "Preparing Lenses", "Dispatched", "Delivered", "Completed"] else "Pending / Cash on Delivery",
+            "payment_status": o.payment_status or ("Paid (Online)" if o.status in ["Confirmed", "Preparing Lenses", "Dispatched", "Delivered", "Completed"] else "Pending / Cash on Delivery"),
+            "payment_method": o.payment_method or "Cash on Delivery",
+            "transaction_id": o.transaction_id,
             "status": o.status,
             "rejection_reason": o.rejection_reason,
-            "has_prescription": o.has_prescription,
-            "prescription_url": o.prescription_url,
-            "prescription_text": o.prescription_text,
+            "has_prescription": o.has_prescription or bool(rx_file_url) or bool(rx_dict),
+            "prescription_url": rx_file_url,
+            "prescription_text": str(raw_rx_text) if raw_rx_text else None,
+            "prescription_details": rx_dict,
             "is_home_trial": o.is_home_trial,
-            "is_vision_test_required": o.is_vision_test_required,
+            "is_vision_test_required": is_vt_req,
+            "vision_test_date": v_date,
+            "vision_test_time": v_time,
+            "has_recent_prescription": has_recent_rx,
+            "glasses_purpose": purpose,
+            "customer_notes": extra_notes,
             "notes": o.notes,
             "created_at": o.created_at.strftime("%d %b %Y, %I:%M %p") if o.created_at else ""
-        }
-        for o in orders
-    ]
+        })
+
+    return order_items
 
 @router.patch("/orders/{id}/status")
 def update_order_status(id: int, req: OrderStatusUpdate, current_shop: Shop = Depends(get_current_shop), db: Session = Depends(get_db)):
@@ -678,7 +880,25 @@ def update_order_status(id: int, req: OrderStatusUpdate, current_shop: Shop = De
 def list_shop_customers(current_shop: Shop = Depends(get_current_shop), db: Session = Depends(get_db)):
     if getattr(current_shop, "_caller_role", None) == "optometrist":
         raise HTTPException(status_code=403, detail="Optometrist accounts are restricted from accessing customer database.")
-    customers = db.query(Customer).order_by(Customer.created_at.desc()).all()
+    
+    # Requirement 9 - Strict Data & Access Control:
+    # Shop Owners can only access customers who have placed orders or booked appointments with their specific shop.
+    ordered_cust_ids = {r[0] for r in db.query(Order.customer_id).filter(Order.shop_id == current_shop.id, Order.customer_id != None).all()}
+    
+    shop_order_phones = {r[0].strip() for r in db.query(Order.customer_phone).filter(Order.shop_id == current_shop.id, Order.customer_phone != None).all() if r[0]}
+    shop_appt_phones = {r[0].strip() for r in db.query(Appointment.mobile_number).filter(Appointment.shop_id == current_shop.id, Appointment.mobile_number != None).all() if r[0]}
+    all_shop_phones = shop_order_phones | shop_appt_phones
+
+    shop_order_emails = {r[0].strip().lower() for r in db.query(Order.customer_email).filter(Order.shop_id == current_shop.id, Order.customer_email != None).all() if r[0]}
+    shop_appt_emails = {r[0].strip().lower() for r in db.query(Appointment.email).filter(Appointment.shop_id == current_shop.id, Appointment.email != None).all() if r[0]}
+    all_shop_emails = shop_order_emails | shop_appt_emails
+
+    customers = db.query(Customer).filter(
+        (Customer.id.in_(ordered_cust_ids)) |
+        (Customer.mobile.in_(all_shop_phones)) |
+        (Customer.email.in_(all_shop_emails))
+    ).order_by(Customer.created_at.desc()).all()
+    
     return [
         {
             "id": c.id,
@@ -970,6 +1190,12 @@ def list_shop_home_appointments(db: Session = Depends(get_db)):
                 frames = json.loads(a.selected_frames_json)
             except Exception:
                 frames = []
+        rx_data = None
+        if a.prescription_data_json:
+            try:
+                rx_data = json.loads(a.prescription_data_json)
+            except Exception:
+                rx_data = None
         results.append({
             "id": a.id,
             "appointment_id": a.appointment_id,
@@ -980,8 +1206,12 @@ def list_shop_home_appointments(db: Session = Depends(get_db)):
             "appointment_time": a.appointment_time,
             "home_address": a.home_address,
             "purpose": a.purpose,
+            "service_type": a.service_type,
             "additional_message": a.additional_message,
             "status": a.status,
+            "has_prescription": a.has_prescription,
+            "prescription_file": a.prescription_file,
+            "prescription_data": rx_data,
             "created_at": a.created_at.strftime("%d %b %Y, %I:%M %p") if a.created_at else "",
             "face_shape": a.face_shape,
             "ipd_mm": a.ipd_mm,
@@ -991,6 +1221,97 @@ def list_shop_home_appointments(db: Session = Depends(get_db)):
             "selected_frames": frames,
             "selected_frames_count": len(frames)
         })
+    return results
+
+@router.get("/customer-requirements")
+def list_shop_customer_requirements(
+    current_shop: Shop = Depends(get_current_shop),
+    db: Session = Depends(get_db)
+):
+    """
+    List all customer eyewear requirements submitted to this optical shop.
+    Allows shop owners to review customer purposes, follow-up answers, confirmed prescription values,
+    and recommended lenses.
+    """
+    reqs = db.query(CustomerRequirement).filter(
+        CustomerRequirement.target_shop_id == current_shop.id
+    ).order_by(CustomerRequirement.created_at.desc()).all()
+
+    results = []
+    for r in reqs:
+        cust = db.query(Customer).filter(Customer.id == r.customer_id).first()
+        purposes_data = {}
+        if r.selected_purposes_json:
+            try:
+                parsed = json.loads(r.selected_purposes_json)
+                if isinstance(parsed, dict):
+                    purposes_data = parsed
+                else:
+                    purposes_data = {"purposes": parsed, "followups": {}}
+            except Exception:
+                purposes_data = {"purposes": [r.selected_purposes_json], "followups": {}}
+
+        manual_rx = None
+        if r.manual_prescription_json:
+            try:
+                manual_rx = json.loads(r.manual_prescription_json)
+            except Exception:
+                manual_rx = None
+
+        frame_ids = []
+        if r.selected_cart_product_ids_json:
+            try:
+                frame_ids = json.loads(r.selected_cart_product_ids_json)
+            except Exception:
+                frame_ids = []
+
+        frames = []
+        if frame_ids:
+            frames = db.query(Product).filter(Product.id.in_(frame_ids)).all()
+
+        results.append({
+            "id": r.id,
+            "customer_id": r.customer_id,
+            "customer_name": cust.name if cust else "Customer",
+            "customer_mobile": cust.mobile if cust else "",
+            "customer_email": cust.email if cust else "",
+            "purposes": purposes_data.get("purposes", []),
+            "purpose_followups": purposes_data.get("followups", {}),
+            "service_choice": purposes_data.get("service_choice", "frames_with_rx"),
+            "prescription_status": r.existing_prescription_status,
+            "prescription_date": r.prescription_date,
+            "prescription_entry_type": r.prescription_entry_type,
+            "prescription_file_url": r.prescription_file_url,
+            "confirmed_prescription": manual_rx,
+            "raw_ocr": json.loads(r.raw_ocr_json) if r.raw_ocr_json else None,
+            "ocr_quality": json.loads(r.ocr_quality_json) if r.ocr_quality_json else None,
+            "ocr_status": r.ocr_status or ("Extracted" if r.raw_ocr_json else "Pending"),
+            "is_confirmed_by_customer": bool(r.is_confirmed_by_customer),
+            "customer_confirmed_at": r.customer_confirmed_at.strftime("%d %b %Y, %I:%M %p") if r.customer_confirmed_at else None,
+            "verification_status": r.verification_status or "Awaiting Customer Confirmation",
+            "verified_by_doctor_id": r.verified_by_doctor_id,
+            "verified_by_doctor_name": r.verified_by_doctor_name,
+            "verified_at": r.verified_at.strftime("%d %b %Y, %I:%M %p") if r.verified_at else None,
+            "doctor_verification_notes": r.doctor_verification_notes,
+            "recommended_lens_id": r.recommended_lens_id,
+            "recommended_lens_name": r.recommended_lens_name,
+            "is_vision_test_requested": r.is_vision_test_requested,
+            "preferred_test_date": r.preferred_test_date,
+            "preferred_test_time": r.preferred_test_time,
+            "is_frame_trial_requested": r.is_frame_trial_requested,
+            "selected_frames": [
+                {
+                    "id": f.id,
+                    "name": f.name,
+                    "brand": f.brand,
+                    "price": f.price,
+                    "front_image": f.front_image or f.image_url
+                } for f in frames
+            ],
+            "created_at": r.created_at.strftime("%d %b %Y, %I:%M %p") if r.created_at else "",
+            "status": r.status
+        })
+
     return results
 
 # ----------------- HOME FRAME SELECTION MANAGEMENT -----------------
@@ -1229,6 +1550,12 @@ def update_home_trial_status(
     if req.rejection_reason:
         appt.rejection_reason = req.rejection_reason.strip()
 
+    # Generate or sync appointment confirmation receipt if confirmed/accepted
+    receipt = None
+    if appt.status in ["Confirmed", "Completed"] or req.status.lower() in ["accepted", "scheduled"]:
+        from .receipts import get_or_create_appointment_receipt
+        receipt = get_or_create_appointment_receipt(db, appt, current_shop)
+
     # Find customer to notify
     clean_mob = appt.mobile_number[-10:] if appt.mobile_number else ""
     cust = db.query(Customer).filter((Customer.mobile.endswith(clean_mob)) | (Customer.email == appt.email)).first()
@@ -1238,6 +1565,8 @@ def update_home_trial_status(
             notif_msg = f"Your Home Frame Trial request ({appt.appointment_id}) was rejected by {current_shop.shop_name}. Reason: {req.rejection_reason}."
         elif req.status.lower() == "accepted":
             notif_msg = f"Your Home Frame Trial for {appt.appointment_date} at {appt.appointment_time} has been Accepted by {current_shop.shop_name}."
+        if receipt:
+            notif_msg += f" Confirmation Receipt: {receipt.receipt_number}. You can view and download your receipt in your Customer Dashboard."
 
         notif = CustomerNotification(
             customer_id=cust.id,
@@ -1254,6 +1583,7 @@ def update_home_trial_status(
         "status": "success",
         "message": f"Home trial status updated to '{req.status}'.",
         "visit_status": appt.visit_status,
+        "receipt_number": receipt.receipt_number if receipt else None,
         "rejection_reason": appt.rejection_reason
     }
 
@@ -1322,6 +1652,10 @@ def assign_home_trial_optometrist(
     appt.doctor_id = doc.id
     if appt.visit_status in ["Requested", "Pending"]:
         appt.visit_status = "Scheduled"
+
+    # Sync appointment receipt with optometrist
+    from .receipts import get_or_create_appointment_receipt
+    receipt = get_or_create_appointment_receipt(db, appt, current_shop)
 
     # Send customer notification
     clean_mob = appt.mobile_number[-10:] if appt.mobile_number else ""
@@ -1539,6 +1873,10 @@ def assign_vision_test_optometrist(
     appt.visit_status = "Scheduled"
     appt.status = "Confirmed"
 
+    # Sync appointment confirmation receipt
+    from .receipts import get_or_create_appointment_receipt
+    receipt = get_or_create_appointment_receipt(db, appt, current_shop)
+
     clean_mob = appt.mobile_number[-10:] if appt.mobile_number else ""
     cust = db.query(Customer).filter((Customer.mobile.endswith(clean_mob)) | (Customer.email == appt.email)).first()
     if cust:
@@ -1668,6 +2006,12 @@ def update_vision_test_status(
     if req.rejection_reason:
         appt.rejection_reason = req.rejection_reason.strip()
 
+    # Generate or sync appointment confirmation receipt if confirmed/approved/scheduled
+    receipt = None
+    if appt.status in ["Confirmed", "Completed", "Scheduled", "In Progress"] or req.status in ["Approved", "Accepted", "Scheduled"]:
+        from .receipts import get_or_create_appointment_receipt
+        receipt = get_or_create_appointment_receipt(db, appt, current_shop)
+
     clean_mob = appt.mobile_number[-10:] if appt.mobile_number else ""
     cust = db.query(Customer).filter((Customer.mobile.endswith(clean_mob)) | (Customer.email == appt.email)).first()
     if cust:
@@ -1676,6 +2020,8 @@ def update_vision_test_status(
             msg = f"Your home vision test appointment #{appt.appointment_id} was declined by {current_shop.shop_name}. Reason: {appt.rejection_reason}."
         elif req.status in ["Approved", "Accepted"]:
             msg = f"Your home vision test appointment #{appt.appointment_id} for {appt.appointment_date} at {appt.appointment_time} has been approved by {current_shop.shop_name}."
+        if receipt:
+            msg += f" Confirmation Receipt: {receipt.receipt_number}. You can view and download your confirmation receipt in your Customer Dashboard."
 
         notif = CustomerNotification(
             customer_id=cust.id,
@@ -1692,6 +2038,7 @@ def update_vision_test_status(
         "status": "success",
         "message": f"Vision test appointment #{appt.appointment_id} status updated to '{req.status}'.",
         "appointment_id": appt.appointment_id,
+        "receipt_number": receipt.receipt_number if receipt else None,
         "visit_status": appt.visit_status,
         "status": appt.status,
         "rejection_reason": appt.rejection_reason

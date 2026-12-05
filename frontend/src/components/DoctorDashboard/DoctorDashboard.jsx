@@ -74,6 +74,26 @@ export default function DoctorDashboard({ doctorUser, onLogout }) {
     }
   };
 
+  const handleVerifyPrescription = async (appointmentId, newVerificationStatus) => {
+    setActionLoadingId(appointmentId);
+    try {
+      const token = localStorage.getItem('smartframe_token');
+      const notes = doctorNotesDrafts[appointmentId] || '';
+      await axios.put(
+        `/api/doctor/appointments/${appointmentId}/verify-prescription`,
+        { status: newVerificationStatus, notes },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      setActionSuccessMsg(`Prescription for Appointment #${appointmentId} marked as "${newVerificationStatus}".`);
+      fetchAppointments();
+      setTimeout(() => setActionSuccessMsg(null), 4000);
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to update prescription verification status.');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
   const filteredAppointments = appointments.filter((app) => {
     if (activeFilter === 'all') return true;
     return (app.status || 'Pending').toLowerCase() === activeFilter.toLowerCase();
@@ -84,10 +104,10 @@ export default function DoctorDashboard({ doctorUser, onLogout }) {
   const rejectedCount = appointments.filter((a) => (a.status || '').toLowerCase() === 'rejected').length;
 
   return (
-    <div style={{ minHeight: '100vh', backgroundColor: '#f1f5f9', color: '#0f172a', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+    <div style={{ minHeight: '100vh', backgroundColor: '#f8fafc', color: '#0f172a', fontFamily: 'Inter, system-ui, -apple-system, sans-serif' }}>
       {/* Top Professional Doctor Header */}
       <header style={{
-        backgroundColor: '#064e3b',
+        backgroundColor: '#0f2a56',
         color: '#ffffff',
         padding: '0.85rem 2rem',
         display: 'flex',
@@ -95,15 +115,15 @@ export default function DoctorDashboard({ doctorUser, onLogout }) {
         justifyContent: 'space-between',
         flexWrap: 'wrap',
         gap: '12px',
-        boxShadow: '0 2px 10px rgba(6, 78, 59, 0.2)'
+        boxShadow: '0 2px 10px rgba(15, 42, 86, 0.18)'
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <EyeReachLogo size={42} />
+          <EyeReachLogo size={40} />
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontWeight: 800, fontSize: '1.25rem', letterSpacing: '-0.02em' }}>EyeReach</span>
+              <span style={{ fontWeight: 800, fontSize: '1.22rem', letterSpacing: '-0.02em' }}>EyeReach</span>
               <span style={{
-                backgroundColor: '#10b981',
+                backgroundColor: '#2563eb',
                 color: '#ffffff',
                 padding: '2px 8px',
                 borderRadius: '6px',
@@ -114,8 +134,8 @@ export default function DoctorDashboard({ doctorUser, onLogout }) {
                 DOCTOR PORTAL
               </span>
             </div>
-            <div style={{ fontSize: '0.78rem', color: '#a7f3d0' }}>
-              Clinical Optometry & Home Visit Review Console
+            <div style={{ fontSize: '0.78rem', color: '#dbeafe' }}>
+              Clinical Optometry &amp; Home Visit Review Console
             </div>
           </div>
         </div>
@@ -125,7 +145,7 @@ export default function DoctorDashboard({ doctorUser, onLogout }) {
             <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
               {doctorUser?.name || 'Dr. Priya Nair'}
             </div>
-            <div style={{ fontSize: '0.74rem', color: '#a7f3d0' }}>
+            <div style={{ fontSize: '0.74rem', color: '#bfdbfe' }}>
               {doctorUser?.qualification || 'M.Optom, FAAO'} • Reg: {doctorUser?.registration_number || 'KA-OPT-2019-8821'}
             </div>
           </div>
@@ -138,7 +158,7 @@ export default function DoctorDashboard({ doctorUser, onLogout }) {
               gap: '6px',
               padding: '6px 14px',
               borderRadius: '8px',
-              backgroundColor: 'rgba(255, 255, 255, 0.12)',
+              backgroundColor: 'rgba(255, 255, 255, 0.14)',
               border: '1px solid rgba(255, 255, 255, 0.25)',
               color: '#ffffff',
               fontSize: '0.82rem',
@@ -155,27 +175,15 @@ export default function DoctorDashboard({ doctorUser, onLogout }) {
       {/* Main Content Area */}
       <main style={{ maxWidth: '1200px', margin: '0 auto', padding: '1.75rem 1.25rem' }}>
         {/* Doctor Summary Banner */}
-        <div style={{
-          backgroundColor: '#ffffff',
-          borderRadius: '14px',
-          border: '1px solid #e2e8f0',
-          padding: '1.25rem 1.5rem',
-          marginBottom: '1.5rem',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '12px',
-          boxShadow: '0 2px 6px rgba(0,0,0,0.03)'
-        }}>
+        <div className="er-page-header">
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Stethoscope size={22} color="#059669" />
-              <h1 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 800, color: '#0f172a' }}>
+              <Stethoscope size={22} color="#2563eb" />
+              <h1 className="er-page-title">
                 Assigned Home Visit Appointments
               </h1>
             </div>
-            <p style={{ margin: '4px 0 0', fontSize: '0.84rem', color: '#64748b' }}>
+            <p className="er-page-desc">
               Review customer prescriptions, biometric face scan analyses, and prepare selected spectacle frames before home visit approval.
             </p>
           </div>
@@ -316,13 +324,14 @@ export default function DoctorDashboard({ doctorUser, onLogout }) {
               style={{
                 padding: '6px 14px',
                 borderRadius: '8px',
-                border: 'none',
-                backgroundColor: activeFilter === tab.id ? '#064e3b' : '#ffffff',
+                border: '1px solid',
+                borderColor: activeFilter === tab.id ? '#0f2a56' : '#e2e8f0',
+                backgroundColor: activeFilter === tab.id ? '#0f2a56' : '#ffffff',
                 color: activeFilter === tab.id ? '#ffffff' : '#475569',
                 fontSize: '0.84rem',
                 fontWeight: 700,
                 cursor: 'pointer',
-                boxShadow: '0 1px 2px rgba(0,0,0,0.05)'
+                boxShadow: '0 1px 2px rgba(0,0,0,0.04)'
               }}
             >
               {tab.label}
@@ -578,6 +587,94 @@ export default function DoctorDashboard({ doctorUser, onLogout }) {
                             </div>
                           </div>
                         </div>
+
+                        {/* Clinical Prescription Verification Card (Process 6) */}
+                        {(app.has_prescription || app.prescription_file_url || app.prescription_data || app.raw_ocr) && (
+                          <div style={{
+                            backgroundColor: '#eff6ff',
+                            border: '1px solid #bfdbfe',
+                            borderRadius: '10px',
+                            padding: '1rem',
+                            marginBottom: '1.25rem'
+                          }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <ShieldCheck size={18} color="#2563eb" />
+                                <strong style={{ fontSize: '0.90rem', color: '#1e40af' }}>
+                                  Prescription Document & Parameters (Optometrist Verification)
+                                </strong>
+                              </div>
+                              <span style={{
+                                fontSize: '0.75rem', fontWeight: 800, padding: '3px 10px', borderRadius: '12px',
+                                backgroundColor: app.verification_status === 'Verified by Optometrist' ? '#dcfce7' : (app.verification_status?.includes('Rejected') ? '#fee2e2' : '#fef3c7'),
+                                color: app.verification_status === 'Verified by Optometrist' ? '#166534' : (app.verification_status?.includes('Rejected') ? '#991b1b' : '#92400e')
+                              }}>
+                                {app.verification_status || 'Awaiting Optometrist Verification'}
+                              </span>
+                            </div>
+
+                            {/* Prescription Values Table */}
+                            {app.prescription_data && (
+                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '10px' }}>
+                                <div style={{ background: '#ffffff', padding: '8px 12px', borderRadius: '6px', border: '1px solid #dbeafe', fontSize: '0.80rem' }}>
+                                  <span style={{ fontWeight: 800, color: '#1e40af' }}>OD (Right Eye):</span>
+                                  <div style={{ color: '#334155', marginTop: '2px' }}>
+                                    SPH: <strong>{app.prescription_data.od_sph || app.prescription_data.od?.sph || '0.00'}</strong> | 
+                                    CYL: <strong>{app.prescription_data.od_cyl || app.prescription_data.od?.cyl || '—'}</strong> | 
+                                    AXIS: <strong>{app.prescription_data.od_axis || app.prescription_data.od?.axis || '—'}</strong> | 
+                                    ADD: <strong>{app.prescription_data.od_add || app.prescription_data.od?.add || '—'}</strong>
+                                  </div>
+                                </div>
+                                <div style={{ background: '#ffffff', padding: '8px 12px', borderRadius: '6px', border: '1px solid #dbeafe', fontSize: '0.80rem' }}>
+                                  <span style={{ fontWeight: 800, color: '#1e40af' }}>OS (Left Eye):</span>
+                                  <div style={{ color: '#334155', marginTop: '2px' }}>
+                                    SPH: <strong>{app.prescription_data.os_sph || app.prescription_data.os?.sph || '0.00'}</strong> | 
+                                    CYL: <strong>{app.prescription_data.os_cyl || app.prescription_data.os?.cyl || '—'}</strong> | 
+                                    AXIS: <strong>{app.prescription_data.os_axis || app.prescription_data.os?.axis || '—'}</strong> | 
+                                    ADD: <strong>{app.prescription_data.os_add || app.prescription_data.os?.add || '—'}</strong>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Verification info & Action buttons */}
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                              <div style={{ fontSize: '0.78rem', color: '#475569' }}>
+                                {app.verified_by_doctor_name ? (
+                                  <span>Clinically verified by <strong>{app.verified_by_doctor_name}</strong> on {app.verified_at}</span>
+                                ) : (
+                                  <span style={{ color: '#92400e' }}>* Optometrist clinical verification is pending before lens surfacing.</span>
+                                )}
+                              </div>
+                              <div style={{ display: 'flex', gap: '8px' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleVerifyPrescription(app.id, 'Verified by Optometrist')}
+                                  disabled={actionLoadingId === app.id || app.verification_status === 'Verified by Optometrist'}
+                                  style={{
+                                    padding: '5px 12px', borderRadius: '6px', border: 'none',
+                                    background: app.verification_status === 'Verified by Optometrist' ? '#94a3b8' : '#059669',
+                                    color: '#ffffff', fontWeight: 800, fontSize: '0.78rem', cursor: app.verification_status === 'Verified by Optometrist' ? 'not-allowed' : 'pointer'
+                                  }}
+                                >
+                                  ✓ Clinical Verify
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleVerifyPrescription(app.id, 'Rejected / Correction Required')}
+                                  disabled={actionLoadingId === app.id || app.verification_status === 'Rejected / Correction Required'}
+                                  style={{
+                                    padding: '5px 12px', borderRadius: '6px', border: '1px solid #fecaca',
+                                    background: '#fee2e2', color: '#991b1b', fontWeight: 700, fontSize: '0.78rem',
+                                    cursor: app.verification_status === 'Rejected / Correction Required' ? 'not-allowed' : 'pointer'
+                                  }}
+                                >
+                                  Flag Correction
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
 
                         {/* Full Attached Frames Grid */}
                         <div style={{ marginBottom: '1.25rem' }}>

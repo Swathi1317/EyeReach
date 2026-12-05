@@ -82,7 +82,18 @@ def unpack_selected_frames(raw_json: Optional[str]) -> List[dict]:
     if not raw_json:
         return []
     try:
-        return json.loads(raw_json)
+        data = json.loads(raw_json)
+        if isinstance(data, list):
+            res = []
+            for item in data:
+                if isinstance(item, dict):
+                    res.append(item)
+                elif isinstance(item, (int, str)):
+                    res.append({"id": item, "product_id": item})
+            return res
+        elif isinstance(data, dict):
+            return [data]
+        return []
     except Exception:
         return []
 

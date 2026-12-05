@@ -102,6 +102,8 @@ MISSING_SPEC_GUIDANCE = {
 
 class RecommendationResponse(BaseModel):
     id: str
+    db_id: Optional[int] = None
+    product_id: Optional[str] = None
     name: str
     category: str
     color: str
@@ -157,6 +159,8 @@ def load_frames(db: Optional[Session] = None):
                 seen_ids.add(pid)
                 frames.append({
                     "id": pid,
+                    "db_id": p.id,
+                    "product_id": p.product_id,
                     "name": f"{p.brand} {p.name}",
                     "category": (p.shape or "round").lower(),
                     "color": p.color,
@@ -649,6 +653,8 @@ def get_recommendations(req: RecommendationRequest):
         
         response.append(RecommendationResponse(
             id=f["id"],
+            db_id=f.get("db_id"),
+            product_id=str(f.get("db_id") or f.get("product_id") or f["id"]),
             name=f["name"],
             category=f["category"].capitalize() if f.get("category") else "Unknown",
             color=f["color"].capitalize() if f.get("color") else "Unknown",

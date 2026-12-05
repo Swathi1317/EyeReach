@@ -39,7 +39,9 @@ import {
   Truck,
   Check,
   Heart,
-  ShoppingCart
+  ShoppingCart,
+  Printer,
+  Menu
 } from 'lucide-react';
 
 const getAuthHeaders = () => {
@@ -50,6 +52,7 @@ const getAuthHeaders = () => {
 export default function ShopDashboard({ shopUser, onLogout }) {
   const isOptometrist = shopUser?.role === 'optometrist';
   const [activeTab, setActiveTab] = useState(isOptometrist ? 'vision_tests' : 'dashboard');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [stats, setStats] = useState(null);
   const [loadingStats, setLoadingStats] = useState(true);
   const [products, setProducts] = useState([]);
@@ -59,6 +62,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
   const [genderFilter, setGenderFilter] = useState('All');
   const [orders, setOrders] = useState([]);
   const [customers, setCustomers] = useState([]);
+  const [authError, setAuthError] = useState(null);
 
   // In-Shop Optometrist Staff Management State
   const [doctors, setDoctors] = useState([]);
@@ -98,6 +102,25 @@ export default function ShopDashboard({ shopUser, onLogout }) {
   });
   const [passwordMsg, setPasswordMsg] = useState(null);
   const [passwordLoading, setPasswordLoading] = useState(false);
+
+  // Shop Receipts & Cash Collection State (Part 1, 2, 4)
+  const [shopReceiptsTab, setShopReceiptsTab] = useState('appointments'); // 'appointments' | 'payments'
+  const [shopApptReceipts, setShopApptReceipts] = useState([]);
+  const [shopPayReceipts, setShopPayReceipts] = useState([]);
+  const [loadingShopReceipts, setLoadingShopReceipts] = useState(false);
+  const [shopReceiptSearch, setShopReceiptSearch] = useState('');
+  const [shopReceiptFilter, setShopReceiptFilter] = useState('All'); // 'All' | 'Paid' | 'Pending' | 'Confirmed'
+  const [cashConfirmModal, setCashConfirmModal] = useState(null); // { item, type: 'order' | 'appointment' }
+  const [cashForm, setCashForm] = useState({
+    amount: '',
+    collector_name: '',
+    notes: '',
+    transaction_id: ''
+  });
+  const [cashSubmitting, setCashSubmitting] = useState(false);
+  const [cashSuccessMsg, setCashSuccessMsg] = useState(null);
+  const [selectedShopReceiptForView, setSelectedShopReceiptForView] = useState(null); // { receipt, type: 'appointment' | 'payment' }
+  const [downloadingShopReceiptId, setDownloadingShopReceiptId] = useState(null);
 
   // Customer Frame Preferences State
   const [preferencesData, setPreferencesData] = useState(null);
@@ -222,10 +245,14 @@ export default function ShopDashboard({ shopUser, onLogout }) {
   const fetchStats = async () => {
     setLoadingStats(true);
     try {
-      const res = await axios.get('/api/shop/dashboard/stats');
+      const res = await axios.get('/api/shop/dashboard/stats', { headers: getAuthHeaders() });
       setStats(res.data);
+      setAuthError(null);
     } catch (err) {
       console.error('Error fetching stats:', err);
+      if (err.response?.status === 401 || err.response?.status === 403) {
+        setAuthError(err.response?.data?.detail || 'Authentication required or session expired. Please log in again to access your optical shop.');
+      }
     } finally {
       setLoadingStats(false);
     }
@@ -236,6 +263,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     setLoadingProducts(true);
     try {
       const res = await axios.get('/api/shop/products', {
+        headers: getAuthHeaders(),
         params: {
           search: searchQuery || undefined,
           shape: shapeFilter !== 'All' ? shapeFilter : undefined,
@@ -243,8 +271,12 @@ export default function ShopDashboard({ shopUser, onLogout }) {
         }
       });
       setProducts(res.data.products || []);
+      setAuthError(null);
     } catch (err) {
       console.error('Error fetching products:', err);
+      if (err.response?.status === 401 || err.response?.status === 403) {
+        setAuthError(err.response?.data?.detail || 'Authentication required or session expired. Please log in again to access your optical shop.');
+      }
     } finally {
       setLoadingProducts(false);
     }
@@ -258,6 +290,240 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     } catch (err) {
       console.error('Error fetching orders:', err);
     }
+  };
+
+  // Fetch Shop Receipts (Appointment Confirmation Receipts & Payment Receipts)
+  const fetchShopReceipts = async () => {
+    setLoadingShopReceipts(true);
+    try {
+      const [apptRes, payRes] = await Promise.all([
+        axios.get('/api/shop/receipts/appointments', { headers: getAuthHeaders() }).catch(() => ({ data: [] })),
+        axios.get('/api/shop/receipts/payments', { headers: getAuthHeaders() }).catch(() => ({ data: [] }))
+      ]);
+
+      if (Array.isArray(apptRes.data)) {
+        setShopApptReceipts(apptRes.data);
+      }
+      if (Array.isArray(payRes.data)) {
+        setShopPayReceipts(payRes.data);
+      }
+    } catch (err) {
+      console.warn('Error fetching shop receipts:', err);
+    } finally {
+      setLoadingShopReceipts(false);
+    }
+  };
+
+  const handleOpenCashConfirm = (item, type) => {
+    const defaultAmount = type === 'order'
+      ? (item.total_amount || item.amount || 0)
+      : (item.consultation_fee || item.amount || 250);
+    setCashForm({
+      amount: defaultAmount,
+      collector_name: stats?.owner_name || shopUser?.owner_name || shopUser?.name || 'Store Manager',
+      notes: type === 'order' ? 'Cash collected upon delivery/in-store pickup' : 'Cash collected during doorstep eye examination',
+      transaction_id: `CASH-${Date.now().toString().slice(-6)}`
+    });
+    setCashSuccessMsg(null);
+    setCashConfirmModal({ item, type });
+  };
+
+  const handleSubmitCashConfirm = async (e) => {
+    e.preventDefault();
+    if (!cashConfirmModal) return;
+    setCashSubmitting(true);
+    setCashSuccessMsg(null);
+    try {
+      const { item, type } = cashConfirmModal;
+      const targetId = type === 'order' ? (item.order_id || item.id) : (item.appointment_id || item.id);
+      const endpoint = type === 'order'
+        ? `/api/shop/receipts/orders/${targetId}/confirm-cash`
+        : `/api/shop/receipts/appointments/${targetId}/confirm-cash`;
+
+      const res = await axios.post(endpoint, cashForm, { headers: getAuthHeaders() });
+      setCashSuccessMsg(res.data?.message || 'Cash collection confirmed! Official paid receipt generated.');
+      fetchShopReceipts();
+      fetchOrders();
+      if (typeof fetchHomeTrials === 'function') fetchHomeTrials();
+      if (typeof fetchVisionTests === 'function') fetchVisionTests();
+      setTimeout(() => {
+        setCashConfirmModal(null);
+        setCashSuccessMsg(null);
+      }, 1500);
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to confirm cash collection.');
+    } finally {
+      setCashSubmitting(false);
+    }
+  };
+
+  const handleDownloadShopReceiptPdf = async (receipt, type) => {
+    try {
+      setDownloadingShopReceiptId(receipt.id);
+      const endpoint = type === 'appointment' ? 'appointments' : 'payments';
+      const url = `/api/shop/receipts/${endpoint}/${receipt.id}/download`;
+
+      const response = await axios.get(url, {
+        headers: getAuthHeaders(),
+        responseType: 'blob'
+      });
+
+      const blob = new Blob([response.data], { type: 'application/pdf' });
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.setAttribute(
+        'download',
+        `Store_${type === 'appointment' ? 'Appointment_Confirmation' : 'Payment_Receipt'}_${receipt.receipt_number}.pdf`
+      );
+      document.body.appendChild(link);
+      link.click();
+      link.parentNode.removeChild(link);
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (err) {
+      alert('Failed to download PDF receipt. Please check permissions.');
+      console.error(err);
+    } finally {
+      setDownloadingShopReceiptId(null);
+    }
+  };
+
+  const handlePrintShopReceipt = (receipt, type) => {
+    const isAppt = type === 'appointment';
+    const printWindow = window.open('', '_blank', 'width=800,height=900');
+    if (!printWindow) {
+      alert('Please allow popups to print the receipt.');
+      return;
+    }
+    const html = `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <title>${receipt.receipt_number} - Store Copy</title>
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 30px; color: #1e293b; }
+            .header { border-bottom: 2px solid #0f2a56; padding-bottom: 15px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-start; }
+            .logo { font-size: 24px; font-weight: 800; color: #0f2a56; }
+            .tagline { font-size: 11px; color: #64748b; }
+            .badge { background: #f0fdf4; border: 1px solid #86efac; color: #166534; padding: 4px 10px; border-radius: 6px; font-weight: 700; font-size: 13px; text-transform: uppercase; }
+            .badge-pending { background: #fef3c7; border: 1px solid #fde68a; color: #b45309; }
+            .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
+            .card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 15px; }
+            .card h4 { margin: 0 0 10px 0; font-size: 12px; text-transform: uppercase; color: #475569; letter-spacing: 0.5px; }
+            .card p { margin: 4px 0; font-size: 13px; }
+            table { width: 100%; border-collapse: collapse; margin-top: 15px; margin-bottom: 20px; }
+            th, td { border: 1px solid #e2e8f0; padding: 10px; font-size: 13px; text-align: left; }
+            th { background: #f1f5f9; font-weight: 700; color: #334155; }
+            .total-row { background: #f8fafc; font-weight: bold; font-size: 14px; }
+            .footer { margin-top: 30px; padding-top: 15px; border-top: 1px dashed #cbd5e1; font-size: 11px; color: #64748b; text-align: center; }
+            @media print { body { padding: 0; } }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <div class="logo">EyeReach</div>
+              <div class="tagline">Dispensary Record & Audit Copy</div>
+              <p style="margin: 5px 0 0 0; font-size: 12px; color: #475569;">
+                Dispensary: <strong>${receipt.shop_name || 'EyeReach Partner Store'}</strong>
+              </p>
+            </div>
+            <div style="text-align: right;">
+              <span class="badge ${!isAppt && receipt.payment_status !== 'Paid' ? 'badge-pending' : ''}">
+                ${isAppt ? (receipt.appointment_status || 'CONFIRMED') : (receipt.payment_status || 'PAID')}
+              </span>
+              <p style="margin: 8px 0 0 0; font-size: 12px; font-family: monospace; font-weight: bold;">
+                ${receipt.receipt_number}
+              </p>
+              <p style="margin: 3px 0 0 0; font-size: 11px; color: #64748b;">
+                ${receipt.confirmation_date || (receipt.created_at ? new Date(receipt.created_at).toLocaleDateString() : new Date().toLocaleDateString())}
+              </p>
+            </div>
+          </div>
+
+          <h3 style="margin-top: 0; color: #0f172a;">
+            ${isAppt ? 'Store Appointment Confirmation Record' : 'Official Payment & Tax Invoice Receipt'}
+          </h3>
+
+          <div class="grid">
+            <div class="card">
+              <h4>Customer Information</h4>
+              <p><strong>Name:</strong> ${receipt.customer_name || 'Customer'}</p>
+              <p><strong>Phone:</strong> ${receipt.customer_phone || 'N/A'}</p>
+              ${receipt.customer_email ? `<p><strong>Email:</strong> ${receipt.customer_email}</p>` : ''}
+              ${receipt.appointment_location ? `<p><strong>Address:</strong> ${receipt.appointment_location}</p>` : ''}
+            </div>
+            <div class="card">
+              <h4>Dispensary & Attendant</h4>
+              <p><strong>Store:</strong> ${receipt.shop_name || 'EyeReach Partner Store'}</p>
+              ${receipt.shop_phone ? `<p><strong>Phone:</strong> ${receipt.shop_phone}</p>` : ''}
+              ${receipt.shop_address ? `<p><strong>Address:</strong> ${receipt.shop_address}</p>` : ''}
+              ${isAppt && receipt.doctor_name ? `<p><strong>Optometrist:</strong> ${receipt.doctor_name}</p>` : ''}
+            </div>
+          </div>
+
+          ${isAppt ? `
+            <table>
+              <thead>
+                <tr>
+                  <th>Service Type</th>
+                  <th>Appointment Ref</th>
+                  <th>Scheduled Date</th>
+                  <th>Scheduled Time</th>
+                  <th>Document Version</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>${receipt.service_type === 'frame_trial' ? 'Doorstep Frame Trial' : receipt.service_type === 'vision_test' ? 'Home Vision Refraction Test' : 'Comprehensive Doorstep Service'}</strong></td>
+                  <td>${receipt.appointment_code || receipt.appointment_id}</td>
+                  <td>${receipt.appointment_date}</td>
+                  <td>${receipt.appointment_time}</td>
+                  <td>v${receipt.version || 1}</td>
+                </tr>
+              </tbody>
+            </table>
+            ${receipt.reschedule_history ? `<div style="font-size: 12px; color: #0284c7; background: #f0f9ff; padding: 10px; border-radius: 6px; margin-bottom: 15px;"><strong>Reschedule Audit Log:</strong> ${receipt.reschedule_history}</div>` : ''}
+          ` : `
+            <table>
+              <thead>
+                <tr>
+                  <th>Description</th>
+                  <th>Reference</th>
+                  <th>Payment Method</th>
+                  <th>Transaction ID</th>
+                  <th style="text-align: right;">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>${receipt.description || 'Optical Products / Consultation Service'}</td>
+                  <td>${receipt.order_number || receipt.appointment_code || 'N/A'}</td>
+                  <td>${receipt.payment_method || 'Cash'}</td>
+                  <td>${receipt.transaction_id || 'N/A'}</td>
+                  <td style="text-align: right; font-weight: bold; font-size: 15px;">₹${(receipt.amount || 0).toFixed(2)}</td>
+                </tr>
+                <tr class="total-row">
+                  <td colspan="4" style="text-align: right;">Total Amount:</td>
+                  <td style="text-align: right; color: #0f2a56;">₹${(receipt.amount || 0).toFixed(2)}</td>
+                </tr>
+              </tbody>
+            </table>
+            ${receipt.cash_collected_by ? `<div style="font-size: 12px; color: #166534; background: #f0fdf4; padding: 10px; border-radius: 6px; margin-bottom: 15px;"><strong>Physical Cash Collection Confirmed:</strong> Verified and settled by <strong>${receipt.cash_collected_by}</strong>.</div>` : ''}
+          `}
+
+          <div class="footer">
+            <p>EyeReach Official Shop Dispensary Record • Internal Audit Copy</p>
+          </div>
+        </body>
+      </html>
+    `;
+    printWindow.document.write(html);
+    printWindow.document.close();
+    printWindow.focus();
+    setTimeout(() => {
+      printWindow.print();
+    }, 400);
   };
 
   // Fetch Customers
@@ -368,6 +634,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
       fetchHomeTrials();
       fetchVisionTests();
       fetchProfile();
+      fetchShopReceipts();
     }
   }, [isOptometrist]);
 
@@ -375,6 +642,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     if (isOptometrist) {
       if (activeTab === 'home_trials') fetchHomeTrials();
       else if (activeTab === 'vision_tests') fetchVisionTests();
+      else if (activeTab === 'receipts') fetchShopReceipts();
       return;
     }
     if (activeTab === 'inventory') {
@@ -388,6 +656,8 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     } else if (activeTab === 'vision_tests') {
       fetchVisionTests();
       fetchDoctors();
+    } else if (activeTab === 'receipts') {
+      fetchShopReceipts();
     } else if (activeTab === 'customers') {
       fetchCustomers();
     } else if (activeTab === 'preferences') {
@@ -879,128 +1149,165 @@ export default function ShopDashboard({ shopUser, onLogout }) {
   };
 
   const menuItems = isOptometrist ? [
-    { id: 'vision_tests', label: 'Assigned Vision Tests', icon: Stethoscope },
-    { id: 'home_trials', label: 'Home Frame Trials', icon: Glasses }
+    { id: 'vision_tests', label: 'Assigned Vision Tests', icon: Stethoscope, group: 'Clinical Schedule', desc: 'Review assigned home vision tests, verify customer prescriptions, and update visit status.' },
+    { id: 'home_trials', label: 'Home Frame Trials', icon: Glasses, group: 'Clinical Schedule', desc: 'Prepare and manage spectacle frames requested for doorstep customer try-on.' },
+    { id: 'receipts', label: 'Appointment Receipts', icon: FileText, group: 'Records', desc: 'View appointment confirmation receipts and billing status.' }
   ] : [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'inventory', label: 'Frame Inventory', icon: Glasses },
-    { id: 'add_frame', label: 'Add New Frame', icon: PlusCircle },
-    { id: 'bulk_upload', label: 'Bulk CSV Upload', icon: UploadCloud },
-    { id: 'orders', label: 'Customer Orders', icon: ShoppingBag },
-    { id: 'home_trials', label: 'Home Frame Trials', icon: Glasses },
-    { id: 'vision_tests', label: 'Optometrists & Vision Tests', icon: Stethoscope },
-    { id: 'preferences', label: 'Customer Preferences', icon: TrendingUp },
-    { id: 'customers', label: 'Customer Directory', icon: Users },
-    { id: 'analytics', label: 'Store Analytics', icon: BarChart3 },
-    { id: 'profile', label: 'Shop Profile', icon: Store },
-    { id: 'settings', label: 'Owner Settings', icon: Settings }
+    { id: 'dashboard', label: 'Overview', icon: LayoutDashboard, group: 'Overview', desc: 'Monitor inventory health, stock levels, and recent optical store activity.' },
+    { id: 'analytics', label: 'Store Analytics', icon: BarChart3, group: 'Overview', desc: 'Review sales trends, top performing frames, and store metrics.' },
+    { id: 'orders', label: 'Customer Orders', icon: ShoppingBag, group: 'Orders & Home Care', desc: 'Manage customer orders, uploaded prescriptions, and delivery updates.' },
+    { id: 'home_trials', label: 'Home Frame Trials', icon: Glasses, group: 'Orders & Home Care', desc: 'Review doorstep frame trial bookings and prepare selected frames.' },
+    { id: 'vision_tests', label: 'Optometrists & Vision Tests', icon: Stethoscope, group: 'Orders & Home Care', desc: 'Assign optometrists to home visits and manage doctor schedules.' },
+    { id: 'receipts', label: 'Receipts & Billing', icon: FileText, group: 'Orders & Home Care', desc: 'Track online payments, cash collections, and appointment receipts.' },
+    { id: 'inventory', label: 'Frame Inventory', icon: Glasses, group: 'Catalog & Customers', desc: 'Browse, search, edit, and manage stock for all spectacle frames.' },
+    { id: 'add_frame', label: 'Add New Frame', icon: PlusCircle, group: 'Catalog & Customers', desc: 'Add an individual optical frame with boxing dimensions and photos.' },
+    { id: 'bulk_upload', label: 'Bulk CSV Upload', icon: UploadCloud, group: 'Catalog & Customers', desc: 'Import multiple spectacle frames at once using a CSV spreadsheet.' },
+    { id: 'preferences', label: 'Customer Preferences', icon: TrendingUp, group: 'Catalog & Customers', desc: 'Inspect customer eyewear questionnaire preferences and prescription uploads.' },
+    { id: 'customers', label: 'Customer Directory', icon: Users, group: 'Catalog & Customers', desc: 'View registered customers, contact numbers, and residential addresses.' },
+    { id: 'profile', label: 'Shop Profile', icon: Store, group: 'Store & Account', desc: 'Update your optical store name, address, and branch details.' },
+    { id: 'settings', label: 'Owner Settings', icon: Settings, group: 'Store & Account', desc: 'Manage owner profile details and account password security.' }
   ];
 
+  const activeMenuItem = menuItems.find((m) => m.id === activeTab) || menuItems[0];
+  const menuGroups = Array.from(new Set(menuItems.map((m) => m.group)));
+
   return (
-    <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: '#f1f5f9', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
-      
-      {/* SIDEBAR NAVIGATION (Module 2: Sidebar Navigation) */}
-      <aside style={{
-        width: '260px',
-        backgroundColor: '#0f172a',
-        color: '#f8fafc',
-        display: 'flex',
-        flexDirection: 'column',
-        borderRight: '1px solid #1e293b',
-        flexShrink: 0
-      }}>
+    <div className="er-shop-shell">
+      {/* Mobile Sidebar Backdrop */}
+      <div
+        className={`er-shop-backdrop ${mobileSidebarOpen ? 'open' : ''}`}
+        onClick={() => setMobileSidebarOpen(false)}
+      />
+
+      {/* SIDEBAR NAVIGATION */}
+      <aside className={`er-shop-sidebar ${mobileSidebarOpen ? 'open' : ''}`}>
         {/* Brand Header */}
         <div style={{
-          padding: '1.5rem',
-          borderBottom: '1px solid #1e293b',
+          padding: '1.25rem 1.25rem',
+          borderBottom: '1px solid rgba(191, 219, 254, 0.16)',
           display: 'flex',
           alignItems: 'center',
+          justifyContent: 'space-between',
           gap: '10px'
         }}>
-          <div style={{
-            width: '40px',
-            height: '40px',
-            borderRadius: '10px',
-            background: 'linear-gradient(135deg, #0d7665, #0f766e)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: '1.25rem',
-            boxShadow: '0 4px 10px rgba(13, 118, 101, 0.3)'
-          }}>
-            👓
-          </div>
-          <div>
-            <div style={{ fontWeight: 800, fontSize: '1.1rem', letterSpacing: '-0.02em', color: '#ffffff' }}>
-              EyeReach – Home Testing App
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <div style={{
+              width: '38px',
+              height: '38px',
+              borderRadius: '10px',
+              background: '#2563eb',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#ffffff'
+            }}>
+              <Glasses size={20} />
             </div>
-            <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 600, textTransform: 'uppercase' }}>
-              Optical Store OS
+            <div>
+              <div style={{ fontWeight: 800, fontSize: '1.05rem', letterSpacing: '-0.02em', color: '#ffffff' }}>
+                EyeReach
+              </div>
+              <div style={{ fontSize: '0.70rem', color: '#bfdbfe', fontWeight: 600, textTransform: 'uppercase' }}>
+                Optical Store Portal
+              </div>
             </div>
           </div>
+
+          <button
+            type="button"
+            className="er-shop-hamburger"
+            style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.2)', color: '#ffffff', width: '32px', height: '32px' }}
+            onClick={() => setMobileSidebarOpen(false)}
+            aria-label="Close sidebar"
+          >
+            <X size={16} />
+          </button>
         </div>
 
         {/* Current Store Badge */}
         <div style={{
-          padding: '0.85rem 1.25rem',
-          backgroundColor: '#1e293b',
+          padding: '0.8rem 1rem',
+          backgroundColor: 'rgba(255, 255, 255, 0.08)',
           margin: '0.75rem',
-          borderRadius: '10px',
-          border: '1px solid #334155'
+          borderRadius: '12px',
+          border: '1px solid rgba(191, 219, 254, 0.2)'
         }}>
-          <div style={{ fontSize: '0.72rem', color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700 }}>
-            {isOptometrist ? 'In-Shop Optometrist Console' : 'Active Optical Store'}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: '0.68rem', color: '#bfdbfe', textTransform: 'uppercase', fontWeight: 700 }}>
+              {isOptometrist ? 'Optometrist Console' : 'Active Optical Store'}
+            </span>
+            <span style={{ fontSize: '0.68rem', backgroundColor: '#2563eb', color: '#ffffff', padding: '1px 6px', borderRadius: '999px', fontWeight: 700 }}>
+              #{stats?.shop_id || shopUser?.id || shopUser?.shop_id || '—'}
+            </span>
           </div>
-          <div style={{ fontWeight: 800, fontSize: '0.92rem', color: '#38bdf8', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <div style={{ fontWeight: 800, fontSize: '0.92rem', color: '#ffffff', marginTop: '4px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {isOptometrist ? (shopUser?.name || 'Licensed Optometrist') : (stats?.shop_name || shopUser?.shop_name || 'VisionCraft Optics')}
           </div>
-          <div style={{ fontSize: '0.72rem', color: '#a7f3d0', marginTop: '2px', fontWeight: 600 }}>
+          <div style={{ fontSize: '0.72rem', color: '#93c5fd', marginTop: '2px', fontWeight: 600 }}>
             {isOptometrist ? `Branch: ${shopUser?.shop?.shop_name || stats?.shop_name || 'Partner Optical Store'}` : `Plan: ${shopUser?.subscription_plan || 'Pro Store'}`}
           </div>
         </div>
 
-        {/* Nav Items List */}
-        <nav style={{ flex: 1, padding: '0.5rem 0.75rem', display: 'flex', flexDirection: 'column', gap: '4px', overflowY: 'auto' }}>
-          {menuItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '12px',
-                  width: '100%',
-                  padding: '0.75rem 1rem',
-                  borderRadius: '8px',
-                  border: 'none',
-                  background: isActive ? '#0d7665' : 'transparent',
-                  color: isActive ? '#ffffff' : '#94a3b8',
-                  fontWeight: isActive ? 700 : 500,
-                  fontSize: '0.88rem',
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                  transition: 'background 0.15s ease, color 0.15s ease'
-                }}
-                onMouseOver={(e) => {
-                  if (!isActive) e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.05)';
-                }}
-                onMouseOut={(e) => {
-                  if (!isActive) e.currentTarget.style.backgroundColor = 'transparent';
-                }}
-              >
-                <Icon size={18} />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+        {/* Grouped Nav Items List */}
+        <nav style={{ flex: 1, padding: '0.25rem 0.75rem 0.75rem', display: 'flex', flexDirection: 'column', gap: '12px', overflowY: 'auto' }}>
+          {menuGroups.map((grp) => (
+            <div key={grp}>
+              <div style={{
+                fontSize: '0.68rem',
+                fontWeight: 700,
+                color: '#93c5fd',
+                textTransform: 'uppercase',
+                letterSpacing: '0.06em',
+                padding: '0 0.75rem 0.35rem'
+              }}>
+                {grp}
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                {menuItems.filter((m) => m.group === grp).map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        setMobileSidebarOpen(false);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        width: '100%',
+                        padding: '0.65rem 0.85rem',
+                        borderRadius: '10px',
+                        border: 'none',
+                        background: isActive ? '#2563eb' : 'transparent',
+                        color: isActive ? '#ffffff' : '#dbeafe',
+                        fontWeight: isActive ? 700 : 500,
+                        fontSize: '0.85rem',
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                        transition: 'background 0.15s ease, color 0.15s ease'
+                      }}
+                      onMouseOver={(e) => {
+                        if (!isActive) e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.08)';
+                      }}
+                      onMouseOut={(e) => {
+                        if (!isActive) e.currentTarget.style.backgroundColor = 'transparent';
+                      }}
+                    >
+                      <Icon size={17} />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
 
         {/* Bottom Actions: Logout */}
-        <div style={{ padding: '0.75rem', borderTop: '1px solid #1e293b', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-
+        <div style={{ padding: '0.75rem', borderTop: '1px solid rgba(191, 219, 254, 0.16)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
           <button
             onClick={onLogout}
             style={{
@@ -1009,10 +1316,10 @@ export default function ShopDashboard({ shopUser, onLogout }) {
               justifyContent: 'center',
               gap: '8px',
               padding: '0.65rem',
-              borderRadius: '8px',
-              background: 'transparent',
-              color: '#ef4444',
-              border: '1px solid rgba(239, 68, 68, 0.3)',
+              borderRadius: '10px',
+              background: 'rgba(239, 68, 68, 0.12)',
+              color: '#fecaca',
+              border: '1px solid rgba(239, 68, 68, 0.35)',
               fontWeight: 700,
               fontSize: '0.82rem',
               cursor: 'pointer'
@@ -1025,35 +1332,56 @@ export default function ShopDashboard({ shopUser, onLogout }) {
       </aside>
 
       {/* MAIN CONTENT AREA */}
-      <main style={{ flex: 1, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
+      <main style={{
+        flex: 1,
+        minWidth: 0,
+        minHeight: '100vh',
+        display: 'flex',
+        flexDirection: 'column',
+        overflowX: 'hidden'
+      }}>
         
         {/* Top Navbar */}
         <header style={{
-          height: '64px',
+          minHeight: '64px',
           backgroundColor: '#ffffff',
           borderBottom: '1px solid #e2e8f0',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '0 2rem',
+          padding: '0.75rem 1.5rem',
+          gap: '12px',
+          position: 'sticky',
+          top: 0,
+          zIndex: 40,
           flexShrink: 0
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <h1 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a' }}>
-              {menuItems.find((m) => m.id === activeTab)?.label}
-            </h1>
-            <span style={{ fontSize: '0.80rem', color: '#64748b' }}>
-              • {stats?.shop_name || 'VisionCraft Opticians'}
-            </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+            <button
+              type="button"
+              className="er-shop-hamburger"
+              onClick={() => setMobileSidebarOpen(true)}
+              aria-label="Open navigation menu"
+            >
+              <Menu size={20} />
+            </button>
+            <div style={{ minWidth: 0 }}>
+              <h1 style={{ margin: 0, fontSize: '1.18rem', fontWeight: 800, color: '#0f2a56', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {activeMenuItem?.label}
+              </h1>
+              <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                {stats?.shop_name || shopUser?.shop_name || 'VisionCraft Opticians'} (Shop #{stats?.shop_id || shopUser?.id || shopUser?.shop_id || '—'})
+              </div>
+            </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexShrink: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <div style={{
                 width: '36px',
                 height: '36px',
                 borderRadius: '50%',
-                background: '#0d7665',
+                background: '#0f2a56',
                 color: '#ffffff',
                 display: 'flex',
                 alignItems: 'center',
@@ -1061,18 +1389,74 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 fontWeight: 800,
                 fontSize: '0.90rem'
               }}>
-                {(shopUser?.owner_name || 'R')[0]}
+                {((isOptometrist ? shopUser?.name : shopUser?.owner_name) || 'S')[0]}
               </div>
-              <div style={{ fontSize: '0.85rem' }}>
-                <div style={{ fontWeight: 700, color: '#0f172a' }}>{shopUser?.owner_name || 'Rajesh Sharma'}</div>
-                <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Store Owner</div>
+              <div className="er-hide-mobile" style={{ fontSize: '0.84rem' }}>
+                <div style={{ fontWeight: 700, color: '#0f2a56' }}>{(isOptometrist ? shopUser?.name : shopUser?.owner_name) || 'Rajesh Sharma'}</div>
+                <div style={{ fontSize: '0.72rem', color: '#64748b' }}>{isOptometrist ? 'Optometrist' : 'Store Owner'}</div>
               </div>
             </div>
           </div>
         </header>
 
         {/* Tab Content Body */}
-        <div style={{ padding: '2rem', flex: 1 }}>
+        <div style={{ padding: '1.5rem', flex: 1 }}>
+          {/* Page Purpose Header Banner */}
+          <div style={{
+            background: '#ffffff',
+            border: '1px solid #e2e8f0',
+            borderLeft: '4px solid #2563eb',
+            borderRadius: '12px',
+            padding: '0.85rem 1.15rem',
+            marginBottom: '1.25rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px'
+          }}>
+            <div style={{ fontSize: '0.86rem', color: '#334155', fontWeight: 500 }}>
+              <strong style={{ color: '#0f2a56', marginRight: '6px' }}>{activeMenuItem?.label}:</strong>
+              {activeMenuItem?.desc}
+            </div>
+          </div>
+
+          {authError && (
+            <div style={{
+              backgroundColor: '#fef2f2',
+              border: '1px solid #f87171',
+              borderRadius: '8px',
+              padding: '1rem 1.25rem',
+              marginBottom: '1.5rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              color: '#991b1b'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <AlertTriangle size={20} color="#dc2626" />
+                <div>
+                  <strong>Optical Shop Context Error: </strong>
+                  <span>{authError}</span>
+                </div>
+              </div>
+              <button
+                onClick={onLogout}
+                style={{
+                  padding: '6px 14px',
+                  backgroundColor: '#dc2626',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '6px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  fontSize: '0.85rem'
+                }}
+              >
+                Sign In Again
+              </button>
+            </div>
+          )}
 
           {/* TAB 1: MODULE 2 - DASHBOARD */}
           {activeTab === 'dashboard' && (
@@ -1089,7 +1473,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#0f172a', margin: '4px 0' }}>
                     {stats?.total_products || 0}
                   </div>
-                  <div style={{ fontSize: '0.75rem', color: '#0d7665', fontWeight: 600 }}>Active catalog items</div>
+                  <div style={{ fontSize: '0.75rem', color: '#0f2a56', fontWeight: 600 }}>Active catalog items</div>
                 </div>
 
                 <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
@@ -1118,22 +1502,22 @@ export default function ShopDashboard({ shopUser, onLogout }) {
 
                 <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
                   <div style={{ fontSize: '0.80rem', fontWeight: 600, color: '#64748b' }}>Total Sales Revenue</div>
-                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#0d7665', margin: '4px 0' }}>
+                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#0f2a56', margin: '4px 0' }}>
                     ₹{(stats?.sales_overview?.total_revenue || 0).toLocaleString()}
                   </div>
-                  <div style={{ fontSize: '0.75rem', color: '#0d7665', fontWeight: 600 }}>Store orders fulfilled</div>
+                  <div style={{ fontSize: '0.75rem', color: '#0f2a56', fontWeight: 600 }}>Store orders fulfilled</div>
                 </div>
               </div>
 
               {/* Middle Section: Recent Orders & Product Categories */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1.5rem', marginBottom: '2rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))', gap: '1.5rem', marginBottom: '2rem' }}>
                 {/* Recent Orders Card */}
                 <div style={{ background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '1.5rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
                     <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: '#0f172a' }}>Recent Customer Orders</h3>
                     <button
                       onClick={() => setActiveTab('orders')}
-                      style={{ background: 'none', border: 'none', color: '#0d7665', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer' }}
+                      style={{ background: 'none', border: 'none', color: '#0f2a56', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer' }}
                     >
                       View All →
                     </button>
@@ -1185,7 +1569,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               <span style={{ color: '#64748b' }}>{count} items ({pct}%)</span>
                             </div>
                             <div style={{ height: '8px', background: '#f1f5f9', borderRadius: '4px', overflow: 'hidden' }}>
-                              <div style={{ height: '100%', width: `${pct}%`, background: '#0d7665', borderRadius: '4px' }}></div>
+                              <div style={{ height: '100%', width: `${pct}%`, background: '#0f2a56', borderRadius: '4px' }}></div>
                             </div>
                           </div>
                         );
@@ -1199,7 +1583,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
 
               {/* Quick Action Shortcuts Banner */}
               <div style={{
-                background: 'linear-gradient(135deg, #0d7665, #0f766e)',
+                background: 'linear-gradient(135deg, #0f2a56, #1e3a8a)',
                 borderRadius: '12px',
                 padding: '1.5rem 2rem',
                 color: '#ffffff',
@@ -1211,14 +1595,14 @@ export default function ShopDashboard({ shopUser, onLogout }) {
               }}>
                 <div>
                   <h4 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800 }}>Expand Your Store Inventory</h4>
-                  <p style={{ margin: '0.35rem 0 0 0', fontSize: '0.85rem', color: '#a7f3d0' }}>
+                  <p style={{ margin: '0.35rem 0 0 0', fontSize: '0.85rem', color: '#dbeafe' }}>
                     Upload individual frames, bulk import via Excel spreadsheet, or synthesize new eyewear models using AI.
                   </p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px' }}>
                   <button
                     onClick={() => setActiveTab('add_frame')}
-                    style={{ padding: '0.65rem 1rem', background: '#ffffff', color: '#0d7665', border: 'none', borderRadius: '8px', fontWeight: 800, fontSize: '0.85rem', cursor: 'pointer' }}
+                    style={{ padding: '0.65rem 1rem', background: '#ffffff', color: '#0f2a56', border: 'none', borderRadius: '8px', fontWeight: 800, fontSize: '0.85rem', cursor: 'pointer' }}
                   >
                     + Add New Frame
                   </button>
@@ -1238,8 +1622,8 @@ export default function ShopDashboard({ shopUser, onLogout }) {
             <div>
               {/* Customer Privacy Protection Notice */}
               <div style={{
-                backgroundColor: '#f0fdfa',
-                border: '1px solid #99f6e4',
+                backgroundColor: '#eff6ff',
+                border: '1px solid #bfdbfe',
                 borderRadius: '16px',
                 padding: '1.25rem 1.5rem',
                 marginBottom: '1.75rem',
@@ -1252,7 +1636,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   width: '42px',
                   height: '42px',
                   borderRadius: '12px',
-                  backgroundColor: '#0d9488',
+                  backgroundColor: '#2563eb',
                   color: '#ffffff',
                   display: 'flex',
                   alignItems: 'center',
@@ -1263,12 +1647,12 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 </div>
                 <div style={{ flex: 1 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <span style={{ fontWeight: 800, fontSize: '0.96rem', color: '#0f766e' }}>
+                    <span style={{ fontWeight: 800, fontSize: '0.96rem', color: '#1e3a8a' }}>
                       Customer Privacy Protection Protocol Active
                     </span>
                     <span style={{
-                      backgroundColor: '#ccfbf1',
-                      color: '#0f766e',
+                      backgroundColor: '#dbeafe',
+                      color: '#1e3a8a',
                       padding: '2px 8px',
                       borderRadius: '999px',
                       fontSize: '0.72rem',
@@ -1322,12 +1706,12 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                     <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                         <span style={{ fontSize: '0.80rem', fontWeight: 600, color: '#64748b' }}>Top Trending Shape</span>
-                        <Glasses size={18} color="#0d9488" />
+                        <Glasses size={18} color="#2563eb" />
                       </div>
-                      <div style={{ fontSize: '1.9rem', fontWeight: 900, color: '#0d9488', margin: '4px 0' }}>
+                      <div style={{ fontSize: '1.9rem', fontWeight: 900, color: '#2563eb', margin: '4px 0' }}>
                         {preferencesData?.popular_shapes?.[0]?.shape || 'Round'}
                       </div>
-                      <div style={{ fontSize: '0.74rem', color: '#0f766e', fontWeight: 600 }}>
+                      <div style={{ fontSize: '0.74rem', color: '#1e3a8a', fontWeight: 600 }}>
                         {preferencesData?.popular_shapes?.[0]?.likes || 0} customer preferences
                       </div>
                     </div>
@@ -1382,7 +1766,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       gap: '1rem'
                     }}>
                       {(preferencesData?.top_combinations || []).map((combo, idx) => {
-                        const colors = ['#0d9488', '#0284c7', '#d97706', '#7c3aed', '#dc2626'];
+                        const colors = ['#2563eb', '#0284c7', '#d97706', '#7c3aed', '#dc2626'];
                         const colorHex = colors[idx % colors.length];
                         return (
                           <div
@@ -1414,9 +1798,9 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                 #{idx + 1}
                               </span>
                               <span style={{
-                                backgroundColor: '#f0fdfa',
-                                color: '#0f766e',
-                                border: '1px solid #ccfbf1',
+                                backgroundColor: '#eff6ff',
+                                color: '#1e3a8a',
+                                border: '1px solid #dbeafe',
                                 padding: '2px 8px',
                                 borderRadius: '999px',
                                 fontSize: '0.74rem',
@@ -1678,7 +2062,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   {/* Popular Frame Shapes & Colours Breakdown (Two Columns) */}
                   <div style={{
                     display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))',
                     gap: '1.5rem',
                     marginBottom: '2rem'
                   }}>
@@ -1706,7 +2090,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               <div style={{
                                 width: `${s.percentage}%`,
                                 height: '100%',
-                                backgroundColor: idx === 0 ? '#0d9488' : '#0284c7',
+                                backgroundColor: idx === 0 ? '#2563eb' : '#0284c7',
                                 borderRadius: '999px'
                               }} />
                             </div>
@@ -1739,7 +2123,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               <div style={{
                                 width: `${c.percentage}%`,
                                 height: '100%',
-                                backgroundColor: idx === 0 ? '#0f766e' : '#f59e0b',
+                                backgroundColor: idx === 0 ? '#1e3a8a' : '#f59e0b',
                                 borderRadius: '999px'
                               }} />
                             </div>
@@ -1768,7 +2152,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                           width: '44px',
                           height: '44px',
                           borderRadius: '12px',
-                          background: 'linear-gradient(135deg, #0d9488 0%, #0284c7 100%)',
+                          background: 'linear-gradient(135deg, #0f2a56 0%, #2563eb 100%)',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
@@ -1777,7 +2161,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                           <Sparkles size={22} color="#ffffff" />
                         </div>
                         <div>
-                          <div style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.04em', color: '#99f6e4', fontWeight: 800 }}>
+                          <div style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.04em', color: '#bfdbfe', fontWeight: 800 }}>
                             AI Smart Restock Insight
                           </div>
                           <div style={{ fontSize: '0.96rem', fontWeight: 700, marginTop: '2px', maxWidth: '650px' }}>
@@ -1790,7 +2174,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                         type="button"
                         onClick={() => setActiveTab('inventory')}
                         style={{
-                          backgroundColor: '#0d9488',
+                          backgroundColor: '#2563eb',
                           color: '#ffffff',
                           border: 'none',
                           padding: '0.65rem 1.25rem',
@@ -1823,8 +2207,8 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                         </p>
                       </div>
                       <span style={{
-                        backgroundColor: '#ccfbf1',
-                        color: '#0f766e',
+                        backgroundColor: '#dbeafe',
+                        color: '#1e3a8a',
                         padding: '3px 10px',
                         borderRadius: '999px',
                         fontSize: '0.75rem',
@@ -1869,13 +2253,13 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                           display: 'inline-flex',
                                           alignItems: 'center',
                                           gap: '6px',
-                                          backgroundColor: '#f0fdfa',
-                                          border: '1px solid #ccfbf1',
+                                          backgroundColor: '#eff6ff',
+                                          border: '1px solid #dbeafe',
                                           padding: '2px 8px',
                                           borderRadius: '8px',
                                           fontSize: '0.76rem',
                                           fontWeight: 600,
-                                          color: '#0f766e'
+                                          color: '#1e3a8a'
                                         }}>
                                           {f.front_image && (
                                             <img src={f.front_image} alt={f.name} style={{ width: '24px', height: '16px', objectFit: 'contain' }} />
@@ -2026,7 +2410,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                     onClick={() => setActiveTab('add_frame')}
                     style={{
                       padding: '0.5rem 1rem',
-                      background: '#0d7665',
+                      background: '#0f2a56',
                       color: '#ffffff',
                       border: 'none',
                       borderRadius: '6px',
@@ -2443,7 +2827,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   type="submit"
                   style={{
                     padding: '0.85rem 1.75rem',
-                    background: '#0d7665',
+                    background: '#0f2a56',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '8px',
@@ -2478,7 +2862,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 fontSize: '0.80rem',
                 color: '#334155'
               }}>
-                <div style={{ fontWeight: 800, color: '#0d7665', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <div style={{ fontWeight: 800, color: '#0f2a56', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <FileSpreadsheet size={16} />
                   <span>Verified CSV Template Structure (14 Standard Headers):</span>
                 </div>
@@ -2565,7 +2949,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   background: '#f8fafc',
                   marginBottom: '1.5rem'
                 }}>
-                  <UploadCloud size={40} color="#0d7665" style={{ marginBottom: '0.75rem' }} />
+                  <UploadCloud size={40} color="#0f2a56" style={{ marginBottom: '0.75rem' }} />
                   <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0f172a', marginBottom: '4px' }}>
                     Choose CSV or Excel (.xlsx) File
                   </div>
@@ -2585,7 +2969,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   disabled={!bulkFile || bulkUploading}
                   style={{
                     padding: '0.85rem 1.75rem',
-                    background: bulkFile ? '#0d7665' : '#94a3b8',
+                    background: bulkFile ? '#0f2a56' : '#94a3b8',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '8px',
@@ -2618,6 +3002,30 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                     </strong>
                   </div>
 
+                  {bulkReport.imported_count > 0 && (
+                    <div style={{ marginTop: '0.75rem', display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+                      <button
+                        onClick={() => setActiveTab('inventory')}
+                        style={{
+                          padding: '0.5rem 1rem',
+                          background: '#0f2a56',
+                          color: '#ffffff',
+                          border: 'none',
+                          borderRadius: '6px',
+                          fontWeight: 700,
+                          fontSize: '0.85rem',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px'
+                        }}
+                      >
+                        <Glasses size={16} />
+                        <span>View Frames in Inventory ({bulkReport.imported_count} new)</span>
+                      </button>
+                    </div>
+                  )}
+
                   {bulkReport.errors && bulkReport.errors.length > 0 && (
                     <div style={{ marginTop: '0.75rem' }}>
                       <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#991b1b', marginBottom: '4px' }}>
@@ -2639,7 +3047,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
           {activeTab === 'ai_generator' && (
             <div style={{ maxWidth: '860px', background: '#ffffff', padding: '2rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.5rem' }}>
-                <Wand2 size={24} color="#0d7665" />
+                <Wand2 size={24} color="#0f2a56" />
                 <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 800, color: '#0f172a' }}>
                   AI Text-to-Image Optical Frame Generator
                 </h2>
@@ -2715,7 +3123,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   disabled={aiGenerating}
                   style={{
                     padding: '0.85rem 1.75rem',
-                    background: 'linear-gradient(135deg, #0d7665, #0f766e)',
+                    background: 'linear-gradient(135deg, #0f2a56, #1e3a8a)',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '8px',
@@ -2846,7 +3254,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
                   <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <ShoppingBag size={22} color="#0d7665" />
+                    <ShoppingBag size={22} color="#0f2a56" />
                     Store Orders & Dispensing Workflow
                   </h2>
                   <p style={{ margin: '4px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
@@ -2892,7 +3300,12 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               )}
                               {o.is_vision_test_required && (
                                 <span style={{ padding: '2px 6px', background: '#fef3c7', color: '#b45309', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 700 }}>
-                                  Vision Test
+                                  {o.vision_test_date ? `Vision Test: ${o.vision_test_date}` : 'Vision Test'}
+                                </span>
+                              )}
+                              {o.glasses_purpose && (
+                                <span style={{ padding: '2px 6px', background: '#f3e8ff', color: '#7e22ce', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 700 }}>
+                                  🎯 {o.glasses_purpose}
                                 </span>
                               )}
                             </div>
@@ -2903,7 +3316,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                             <div style={{ fontSize: '0.76rem', color: '#64748b' }}>{o.customer_phone}</div>
                             {o.customer_email && <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>{o.customer_email}</div>}
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem', color: '#334155', marginTop: '4px' }}>
-                              <MapPin size={13} color="#0d7665" style={{ flexShrink: 0 }} />
+                              <MapPin size={13} color="#0f2a56" style={{ flexShrink: 0 }} />
                               <span style={{ fontWeight: 600 }}>{o.customer_address || 'Address on file'}</span>
                             </div>
                           </td>
@@ -2933,28 +3346,35 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                           </td>
 
                           <td style={{ padding: '0.85rem 1rem' }}>
-                            {o.has_prescription || o.prescription_text || o.prescription_url ? (
-                              <button
-                                onClick={() => setViewOrderPrescription(o)}
-                                style={{
-                                  padding: '4px 10px',
-                                  borderRadius: '6px',
-                                  background: '#e0f2fe',
-                                  color: '#0369a1',
-                                  border: '1px solid #bae6fd',
-                                  fontSize: '0.74rem',
-                                  fontWeight: 700,
-                                  cursor: 'pointer',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '4px'
-                                }}
-                              >
-                                <FileText size={13} />
-                                <span>View Rx Details</span>
-                              </button>
-                            ) : (
-                              <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Plain / Zero Power</span>
+                            <button
+                              onClick={() => setViewOrderPrescription(o)}
+                              style={{
+                                padding: '5px 10px',
+                                borderRadius: '6px',
+                                background: o.has_prescription || o.prescription_url || o.prescription_text ? '#e0f2fe' : '#f0fdf4',
+                                color: o.has_prescription || o.prescription_url || o.prescription_text ? '#0369a1' : '#15803d',
+                                border: `1px solid ${o.has_prescription || o.prescription_url || o.prescription_text ? '#bae6fd' : '#bbf7d0'}`,
+                                fontSize: '0.74rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '4px'
+                              }}
+                              title="Click to view all customer answers, eyewear requirements & prescription"
+                            >
+                              <FileText size={13} />
+                              <span>{o.has_prescription || o.prescription_url || o.prescription_text ? 'View Requirements & Rx' : 'View Requirements'}</span>
+                            </button>
+                            {o.is_vision_test_required && (
+                              <div style={{ fontSize: '0.70rem', color: '#b45309', fontWeight: 600, marginTop: '3px' }}>
+                                Home Test: {o.vision_test_date || 'Requested'} {o.vision_test_time ? `(${o.vision_test_time})` : ''}
+                              </div>
+                            )}
+                            {o.has_recent_prescription && (
+                              <div style={{ fontSize: '0.68rem', color: '#64748b', marginTop: '2px' }}>
+                                Rx: {o.has_recent_prescription}
+                              </div>
                             )}
                           </td>
 
@@ -2977,6 +3397,30 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                 {o.payment_status || 'Pending / COD'}
                               </span>
                             </div>
+                            {o.payment_status !== 'Paid' && o.payment_status !== 'Paid (Online)' && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenCashConfirm(o, 'order')}
+                                style={{
+                                  marginTop: '4px',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '3px',
+                                  padding: '2px 7px',
+                                  background: '#b45309',
+                                  color: '#ffffff',
+                                  border: 'none',
+                                  borderRadius: '4px',
+                                  fontSize: '0.68rem',
+                                  fontWeight: 700,
+                                  cursor: 'pointer'
+                                }}
+                                title="Confirm physical cash received for this order"
+                              >
+                                <CheckCircle2 size={10} />
+                                <span>Confirm Cash</span>
+                              </button>
+                            )}
                           </td>
 
                           <td style={{ padding: '0.85rem 1rem' }}>
@@ -3013,7 +3457,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                     onClick={() => handleUpdateOrderStatus(o.id, 'Confirmed')}
                                     style={{
                                       padding: '4px 10px',
-                                      background: '#0d7665',
+                                      background: '#0f2a56',
                                       color: '#ffffff',
                                       border: 'none',
                                       borderRadius: '6px',
@@ -3155,7 +3599,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
                   <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Glasses size={22} color="#0d7665" />
+                    <Glasses size={22} color="#0f2a56" />
                     Home Frame Trial Visits (Service A)
                   </h2>
                   <p style={{ margin: '4px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
@@ -3201,12 +3645,12 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               fontWeight: 800,
                               background:
                                 t.visit_status === 'Completed' ? '#dcfce7' :
-                                t.visit_status === 'Final Frame Selected' ? '#ccfbf1' :
+                                t.visit_status === 'Final Frame Selected' ? '#dbeafe' :
                                 t.visit_status === 'In Progress' ? '#e0e7ff' :
                                 t.visit_status === 'Rejected' ? '#fee2e2' : '#e0f2fe',
                               color:
                                 t.visit_status === 'Completed' ? '#15803d' :
-                                t.visit_status === 'Final Frame Selected' ? '#0f766e' :
+                                t.visit_status === 'Final Frame Selected' ? '#1e3a8a' :
                                 t.visit_status === 'In Progress' ? '#4338ca' :
                                 t.visit_status === 'Rejected' ? '#b91c1c' : '#0369a1'
                             }}>
@@ -3223,7 +3667,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                           <div style={{ fontWeight: 800, fontSize: '0.92rem', color: '#0f172a' }}>{t.customer_name}</div>
                           <div style={{ fontSize: '0.78rem', color: '#64748b' }}>{t.customer_phone} • {t.customer_email}</div>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px', fontSize: '0.76rem', color: '#334155', marginTop: '2px' }}>
-                            <MapPin size={13} color="#0d7665" />
+                            <MapPin size={13} color="#0f2a56" />
                             <span>{t.customer_address}</span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px', fontSize: '0.76rem', color: '#0284c7', marginTop: '2px', fontWeight: 700 }}>
@@ -3269,9 +3713,9 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                             type="button"
                             onClick={() => handleOpenCustomerPreferences(t)}
                             style={{
-                              background: '#f0fdfa',
-                              border: '1px solid #99f6e4',
-                              color: '#0f766e',
+                              background: '#eff6ff',
+                              border: '1px solid #bfdbfe',
+                              color: '#1e3a8a',
                               padding: '3px 10px',
                               borderRadius: '6px',
                               fontSize: '0.74rem',
@@ -3296,7 +3740,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               <div
                                 key={f.id || idx}
                                 style={{
-                                  border: t.final_selected_frame_id && String(f.id || f.product_id) === String(t.final_selected_frame_id) ? '2px solid #0d7665' : '1px solid #e2e8f0',
+                                  border: t.final_selected_frame_id && String(f.id || f.product_id) === String(t.final_selected_frame_id) ? '2px solid #0f2a56' : '1px solid #e2e8f0',
                                   borderRadius: '8px',
                                   padding: '8px',
                                   background: t.final_selected_frame_id && String(f.id || f.product_id) === String(t.final_selected_frame_id) ? '#f0fdf4' : '#fafafa',
@@ -3304,7 +3748,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                 }}
                               >
                                 {t.final_selected_frame_id && String(f.id || f.product_id) === String(t.final_selected_frame_id) && (
-                                  <div style={{ position: 'absolute', top: '4px', right: '4px', background: '#0d7665', color: '#ffffff', borderRadius: '4px', fontSize: '0.62rem', fontWeight: 800, padding: '2px 5px' }}>
+                                  <div style={{ position: 'absolute', top: '4px', right: '4px', background: '#0f2a56', color: '#ffffff', borderRadius: '4px', fontSize: '0.62rem', fontWeight: 800, padding: '2px 5px' }}>
                                     ✓ Chosen
                                   </div>
                                 )}
@@ -3351,7 +3795,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', paddingTop: '0.75rem', borderTop: '1px solid #f1f5f9' }}>
                         <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
                           {t.final_selected_frame_id ? (
-                            <span style={{ color: '#0d7665', fontWeight: 700 }}>
+                            <span style={{ color: '#0f2a56', fontWeight: 700 }}>
                               ✓ Customer confirmed selection: ID {t.final_selected_frame_id}
                             </span>
                           ) : (
@@ -3366,7 +3810,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                 onClick={() => handleUpdateHomeTrialStatus(t.id, 'Accepted')}
                                 style={{
                                   padding: '0.45rem 0.9rem',
-                                  background: '#0d7665',
+                                  background: '#0f2a56',
                                   color: '#ffffff',
                                   border: 'none',
                                   borderRadius: '6px',
@@ -3481,7 +3925,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '12px' }}>
                     <div>
                       <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <Stethoscope size={22} color="#0d7665" />
+                        <Stethoscope size={22} color="#0f2a56" />
                       In-Shop Optometrists & Availability
                     </h2>
                     <p style={{ margin: '4px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
@@ -3492,7 +3936,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                     onClick={() => setShowAddDoctorModal(true)}
                     style={{
                       padding: '0.65rem 1.25rem',
-                      background: '#0d7665',
+                      background: '#0f2a56',
                       color: '#ffffff',
                       border: 'none',
                       borderRadius: '8px',
@@ -3536,17 +3980,17 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                   <img
                                     src={d.profile_photo}
                                     alt={d.name}
-                                    style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover', border: '2px solid #0d7665', flexShrink: 0 }}
+                                    style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover', border: '2px solid #0f2a56', flexShrink: 0 }}
                                     onError={(e) => { e.target.style.display = 'none'; }}
                                   />
                                 ) : (
-                                  <div style={{ width: '40px', height: '40px', borderRadius: '50%', background: '#ccfbf1', color: '#0f766e', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.95rem', border: '2px solid #99f6e4', flexShrink: 0 }}>
+                                  <div style={{ width: '40px', height: '40px', borderRadius: '50%', background: '#dbeafe', color: '#1e3a8a', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.95rem', border: '2px solid #bfdbfe', flexShrink: 0 }}>
                                     {d.name ? d.name.charAt(0).toUpperCase() : 'O'}
                                   </div>
                                 )}
                                 <div>
                                   <div style={{ fontWeight: 800, color: '#0f172a' }}>{d.name}</div>
-                                  <div style={{ fontSize: '0.74rem', color: '#0d7665', fontWeight: 600 }}>{d.qualification || 'Optometrist'}</div>
+                                  <div style={{ fontSize: '0.74rem', color: '#0f2a56', fontWeight: 600 }}>{d.qualification || 'Optometrist'}</div>
                                   <div style={{ fontSize: '0.70rem', color: '#64748b' }}>{d.specialization || 'Clinical Optometry'}</div>
                                 </div>
                               </div>
@@ -3613,7 +4057,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                   }}
                                   style={{
                                     padding: '4px 10px',
-                                    background: '#0d7665',
+                                    background: '#0f2a56',
                                     border: 'none',
                                     borderRadius: '6px',
                                     fontSize: '0.74rem',
@@ -3656,7 +4100,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '12px' }}>
                   <div>
                     <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Eye size={22} color="#0d7665" />
+                      <Eye size={22} color="#0f2a56" />
                       Home Vision Testing Bookings (Service B)
                     </h2>
                     <p style={{ margin: '4px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
@@ -3705,7 +4149,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               <div style={{ fontWeight: 800, color: '#0f172a' }}>{v.customer_name}</div>
                               <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{v.customer_phone}</div>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.74rem', color: '#334155', marginTop: '2px' }}>
-                                <MapPin size={12} color="#0d7665" />
+                                <MapPin size={12} color="#0f2a56" />
                                 <span>{v.customer_address}</span>
                               </div>
                             </td>
@@ -3729,7 +4173,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
 
                             <td style={{ padding: '0.85rem 1rem' }}>
                               {v.doctor_name && v.doctor_name !== 'Unassigned' ? (
-                                <div style={{ fontWeight: 700, color: '#0d7665' }}>{v.doctor_name}</div>
+                                <div style={{ fontWeight: 700, color: '#0f2a56' }}>{v.doctor_name}</div>
                               ) : (
                                 <span style={{ color: '#94a3b8', fontStyle: 'italic', fontSize: '0.78rem' }}>Unassigned</span>
                               )}
@@ -3880,7 +4324,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                     }}
                                     style={{
                                       padding: '4px 10px',
-                                      background: '#0d7665',
+                                      background: '#0f2a56',
                                       color: '#ffffff',
                                       border: 'none',
                                       borderRadius: '6px',
@@ -3898,6 +4342,534 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                         ))}
                       </tbody>
                     </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: RECEIPTS & BILLING CENTER (Part 1, 2, 4) */}
+          {activeTab === 'receipts' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+              <div style={{ background: '#ffffff', padding: '1.75rem', borderRadius: '14px', border: '1px solid #e2e8f0', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
+                {/* Header & Stats Banner */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '12px' }}>
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <FileText size={22} color="#0f2a56" />
+                      Receipts & Billing Center
+                    </h2>
+                    <p style={{ margin: '4px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
+                      Manage verified appointment confirmations and physical cash collection receipts for your dispensary.
+                    </p>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <button
+                      type="button"
+                      onClick={fetchShopReceipts}
+                      disabled={loadingShopReceipts}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '0.45rem 0.85rem',
+                        background: '#ffffff',
+                        border: '1px solid #cbd5e1',
+                        borderRadius: '8px',
+                        fontSize: '0.80rem',
+                        fontWeight: 700,
+                        color: '#334155',
+                        cursor: loadingShopReceipts ? 'not-allowed' : 'pointer'
+                      }}
+                      title="Refresh receipts"
+                    >
+                      <RefreshCw size={13} className={loadingShopReceipts ? 'animate-spin' : ''} />
+                      <span>{loadingShopReceipts ? 'Loading...' : 'Refresh'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Metrics Highlights Cards */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+                  <div style={{ background: '#f0fdf4', border: '1px solid #86efac', borderRadius: '10px', padding: '1rem' }}>
+                    <div style={{ fontSize: '0.74rem', color: '#166534', fontWeight: 700, textTransform: 'uppercase' }}>
+                      Appointment Confirmations
+                    </div>
+                    <div style={{ fontSize: '1.5rem', fontWeight: 900, color: '#14532d', margin: '3px 0' }}>
+                      {shopApptReceipts.length}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#15803d' }}>
+                      Official confirmation documents issued
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '1rem' }}>
+                    <div style={{ fontSize: '0.74rem', color: '#475569', fontWeight: 700, textTransform: 'uppercase' }}>
+                      Total Payment Receipts
+                    </div>
+                    <div style={{ fontSize: '1.5rem', fontWeight: 900, color: '#0f172a', margin: '3px 0' }}>
+                      {shopPayReceipts.length}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                      Orders & Doorstep consultation fees
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '1rem' }}>
+                    <div style={{ fontSize: '0.74rem', color: '#1d4ed8', fontWeight: 700, textTransform: 'uppercase' }}>
+                      Verified Paid Revenue
+                    </div>
+                    <div style={{ fontSize: '1.5rem', fontWeight: 900, color: '#1e40af', margin: '3px 0' }}>
+                      ₹{shopPayReceipts.filter(r => (r.payment_status || '').toUpperCase() === 'PAID').reduce((sum, r) => sum + (r.amount || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#2563eb' }}>
+                      Confirmed physical cash & direct payments
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#fef3c7', border: '1px solid #fde68a', borderRadius: '10px', padding: '1rem' }}>
+                    <div style={{ fontSize: '0.74rem', color: '#b45309', fontWeight: 700, textTransform: 'uppercase' }}>
+                      Pending Cash Collections
+                    </div>
+                    <div style={{ fontSize: '1.5rem', fontWeight: 900, color: '#92400e', margin: '3px 0' }}>
+                      {shopPayReceipts.filter(r => (r.payment_status || '').toUpperCase() !== 'PAID').length}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#b45309' }}>
+                      Awaiting shop physical cash confirmation
+                    </div>
+                  </div>
+                </div>
+
+                {/* Subtabs Bar */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '2px solid #e2e8f0', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '10px' }}>
+                  <div style={{ display: 'flex', gap: '4px' }}>
+                    <button
+                      type="button"
+                      onClick={() => setShopReceiptsTab('appointments')}
+                      style={{
+                        padding: '0.65rem 1.25rem',
+                        border: 'none',
+                        background: 'none',
+                        cursor: 'pointer',
+                        fontSize: '0.85rem',
+                        fontWeight: shopReceiptsTab === 'appointments' ? 800 : 600,
+                        color: shopReceiptsTab === 'appointments' ? '#0f2a56' : '#64748b',
+                        borderBottom: shopReceiptsTab === 'appointments' ? '3px solid #0f2a56' : '3px solid transparent',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px'
+                      }}
+                    >
+                      <Calendar size={16} />
+                      <span>Appointment Confirmations</span>
+                      <span style={{
+                        padding: '1px 6px',
+                        borderRadius: '999px',
+                        fontSize: '0.70rem',
+                        fontWeight: 800,
+                        background: shopReceiptsTab === 'appointments' ? '#dcfce7' : '#f1f5f9',
+                        color: shopReceiptsTab === 'appointments' ? '#15803d' : '#64748b'
+                      }}>
+                        {shopApptReceipts.length}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShopReceiptsTab('payments')}
+                      style={{
+                        padding: '0.65rem 1.25rem',
+                        border: 'none',
+                        background: 'none',
+                        cursor: 'pointer',
+                        fontSize: '0.85rem',
+                        fontWeight: shopReceiptsTab === 'payments' ? 800 : 600,
+                        color: shopReceiptsTab === 'payments' ? '#0f2a56' : '#64748b',
+                        borderBottom: shopReceiptsTab === 'payments' ? '3px solid #0f2a56' : '3px solid transparent',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px'
+                      }}
+                    >
+                      <ShoppingBag size={16} />
+                      <span>Payment Receipts</span>
+                      <span style={{
+                        padding: '1px 6px',
+                        borderRadius: '999px',
+                        fontSize: '0.70rem',
+                        fontWeight: 800,
+                        background: shopReceiptsTab === 'payments' ? '#dcfce7' : '#f1f5f9',
+                        color: shopReceiptsTab === 'payments' ? '#15803d' : '#64748b'
+                      }}>
+                        {shopPayReceipts.length}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Search Bar */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ position: 'relative' }}>
+                      <Search size={14} color="#94a3b8" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                      <input
+                        type="text"
+                        placeholder="Search receipt #, customer, ref..."
+                        value={shopReceiptSearch}
+                        onChange={(e) => setShopReceiptSearch(e.target.value)}
+                        style={{
+                          padding: '0.45rem 0.65rem 0.45rem 2rem',
+                          borderRadius: '8px',
+                          border: '1px solid #cbd5e1',
+                          fontSize: '0.78rem',
+                          width: '240px'
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Subtab 1: Appointment Confirmation Receipts Table */}
+                {shopReceiptsTab === 'appointments' && (
+                  <div>
+                    {loadingShopReceipts && shopApptReceipts.length === 0 ? (
+                      <div style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>
+                        <RefreshCw size={28} className="animate-spin" color="#0f2a56" style={{ margin: '0 auto 0.5rem auto' }} />
+                        <div>Loading appointment confirmation receipts...</div>
+                      </div>
+                    ) : shopApptReceipts.length === 0 ? (
+                      <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b', background: '#f8fafc', borderRadius: '10px' }}>
+                        No appointment confirmation receipts generated yet. When you approve a customer's home vision test or frame trial, the official confirmation document is automatically archived here.
+                      </div>
+                    ) : (
+                      <div style={{ overflowX: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                          <thead>
+                            <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0', color: '#475569', fontWeight: 700 }}>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Receipt # & Issue Date</th>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Appointment Ref & Service</th>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Customer & Contact</th>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Optometrist & Location</th>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Scheduled Slot</th>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Status</th>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {shopApptReceipts
+                              .filter((r) => {
+                                if (!shopReceiptSearch.trim()) return true;
+                                const q = shopReceiptSearch.toLowerCase();
+                                return (
+                                  (r.receipt_number || '').toLowerCase().includes(q) ||
+                                  (r.appointment_code || '').toLowerCase().includes(q) ||
+                                  (r.customer_name || '').toLowerCase().includes(q) ||
+                                  (r.customer_phone || '').toLowerCase().includes(q)
+                                );
+                              })
+                              .map((rec) => (
+                                <tr key={rec.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                                  <td style={{ padding: '0.85rem 1rem' }}>
+                                    <div style={{ fontFamily: 'monospace', fontWeight: 800, color: '#0f2a56' }}>
+                                      {rec.receipt_number}
+                                    </div>
+                                    <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '2px' }}>
+                                      {rec.confirmation_date || (rec.created_at ? new Date(rec.created_at).toLocaleDateString() : 'N/A')}
+                                    </div>
+                                    {rec.version > 1 && (
+                                      <span style={{ display: 'inline-block', marginTop: '3px', padding: '1px 6px', background: '#eff6ff', color: '#1d4ed8', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 700 }}>
+                                        v{rec.version} (Rescheduled)
+                                      </span>
+                                    )}
+                                  </td>
+
+                                  <td style={{ padding: '0.85rem 1rem' }}>
+                                    <div style={{ fontWeight: 800, color: '#0f172a' }}>{rec.appointment_code}</div>
+                                    <div style={{ fontSize: '0.75rem', color: '#475569', marginTop: '2px' }}>
+                                      {rec.service_type === 'frame_trial' ? 'Doorstep Frame Trial' : rec.service_type === 'vision_test' ? 'Home Vision Test' : 'Doorstep Optical Service'}
+                                    </div>
+                                  </td>
+
+                                  <td style={{ padding: '0.85rem 1rem' }}>
+                                    <div style={{ fontWeight: 800, color: '#0f172a' }}>{rec.customer_name}</div>
+                                    <div style={{ fontSize: '0.76rem', color: '#64748b' }}>📞 {rec.customer_phone}</div>
+                                  </td>
+
+                                  <td style={{ padding: '0.85rem 1rem' }}>
+                                    <div style={{ fontWeight: 700, color: '#0f172a' }}>
+                                      👨‍⚕️ {rec.doctor_name || 'Designated Optometrist'}
+                                    </div>
+                                    <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px', maxWidth: '200px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                      📍 {rec.appointment_location || 'Address on file'}
+                                    </div>
+                                  </td>
+
+                                  <td style={{ padding: '0.85rem 1rem' }}>
+                                    <div style={{ fontWeight: 700, color: '#0f172a' }}>
+                                      {rec.appointment_date}
+                                    </div>
+                                    <div style={{ fontSize: '0.75rem', color: '#0f2a56', fontWeight: 600 }}>
+                                      {rec.appointment_time}
+                                    </div>
+                                  </td>
+
+                                  <td style={{ padding: '0.85rem 1rem' }}>
+                                    <span style={{
+                                      padding: '3px 9px',
+                                      borderRadius: '999px',
+                                      fontSize: '0.72rem',
+                                      fontWeight: 800,
+                                      background: '#dcfce7',
+                                      color: '#15803d',
+                                      border: '1px solid #86efac'
+                                    }}>
+                                      ✓ {rec.appointment_status || 'Confirmed'}
+                                    </span>
+                                  </td>
+
+                                  <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
+                                    <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedShopReceiptForView({ receipt: rec, type: 'appointment' })}
+                                        style={{
+                                          padding: '4px 8px',
+                                          background: '#f1f5f9',
+                                          border: '1px solid #cbd5e1',
+                                          borderRadius: '6px',
+                                          fontSize: '0.74rem',
+                                          fontWeight: 700,
+                                          color: '#334155',
+                                          cursor: 'pointer'
+                                        }}
+                                        title="View official document"
+                                      >
+                                        <Eye size={12} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDownloadShopReceiptPdf(rec, 'appointment')}
+                                        disabled={downloadingShopReceiptId === rec.id}
+                                        style={{
+                                          padding: '4px 8px',
+                                          background: '#0f2a56',
+                                          color: '#ffffff',
+                                          border: 'none',
+                                          borderRadius: '6px',
+                                          fontSize: '0.74rem',
+                                          fontWeight: 700,
+                                          cursor: downloadingShopReceiptId === rec.id ? 'not-allowed' : 'pointer'
+                                        }}
+                                        title="Download PDF"
+                                      >
+                                        <Download size={12} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePrintShopReceipt(rec, 'appointment')}
+                                        style={{
+                                          padding: '4px 8px',
+                                          background: '#ffffff',
+                                          border: '1px solid #cbd5e1',
+                                          borderRadius: '6px',
+                                          fontSize: '0.74rem',
+                                          fontWeight: 700,
+                                          color: '#475569',
+                                          cursor: 'pointer'
+                                        }}
+                                        title="Print"
+                                      >
+                                        <Printer size={12} />
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Subtab 2: Payment Receipts Table */}
+                {shopReceiptsTab === 'payments' && (
+                  <div>
+                    {loadingShopReceipts && shopPayReceipts.length === 0 ? (
+                      <div style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>
+                        <RefreshCw size={28} className="animate-spin" color="#0f2a56" style={{ margin: '0 auto 0.5rem auto' }} />
+                        <div>Loading payment receipts...</div>
+                      </div>
+                    ) : shopPayReceipts.length === 0 ? (
+                      <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b', background: '#f8fafc', borderRadius: '10px' }}>
+                        No payment receipts recorded yet. Orders and appointments booked with your store will appear here for cash collection and settlement.
+                      </div>
+                    ) : (
+                      <div style={{ overflowX: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                          <thead>
+                            <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0', color: '#475569', fontWeight: 700 }}>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Receipt # & Date</th>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Type & Reference</th>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Customer & Contact</th>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Amount & Method</th>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Payment Status</th>
+                              <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Workflow Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {shopPayReceipts
+                              .filter((r) => {
+                                if (!shopReceiptSearch.trim()) return true;
+                                const q = shopReceiptSearch.toLowerCase();
+                                return (
+                                  (r.receipt_number || '').toLowerCase().includes(q) ||
+                                  (r.order_number || '').toLowerCase().includes(q) ||
+                                  (r.appointment_code || '').toLowerCase().includes(q) ||
+                                  (r.customer_name || '').toLowerCase().includes(q) ||
+                                  (r.customer_phone || '').toLowerCase().includes(q)
+                                );
+                              })
+                              .map((pay) => {
+                                const isPaid = (pay.payment_status || '').toUpperCase() === 'PAID';
+                                return (
+                                  <tr key={pay.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                                    <td style={{ padding: '0.85rem 1rem' }}>
+                                      <div style={{ fontFamily: 'monospace', fontWeight: 800, color: '#0f2a56' }}>
+                                        {pay.receipt_number}
+                                      </div>
+                                      <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '2px' }}>
+                                        {pay.paid_at || (pay.created_at ? new Date(pay.created_at).toLocaleDateString() : 'N/A')}
+                                      </div>
+                                    </td>
+
+                                    <td style={{ padding: '0.85rem 1rem' }}>
+                                      <div style={{ fontWeight: 800, color: '#0f172a' }}>
+                                        {pay.order_number || pay.appointment_code || 'N/A'}
+                                      </div>
+                                      <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '2px' }}>
+                                        {pay.receipt_type === 'Order' ? 'Optical Frame Order' : 'Consultation Visit Fee'}
+                                      </div>
+                                    </td>
+
+                                    <td style={{ padding: '0.85rem 1rem' }}>
+                                      <div style={{ fontWeight: 800, color: '#0f172a' }}>{pay.customer_name}</div>
+                                      <div style={{ fontSize: '0.76rem', color: '#64748b' }}>📞 {pay.customer_phone}</div>
+                                    </td>
+
+                                    <td style={{ padding: '0.85rem 1rem' }}>
+                                      <div style={{ fontWeight: 900, color: '#0f172a', fontSize: '0.96rem' }}>
+                                        ₹{(pay.amount || 0).toFixed(2)}
+                                      </div>
+                                      <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '1px' }}>
+                                        {pay.payment_method || 'Cash on Delivery'}
+                                      </div>
+                                    </td>
+
+                                    <td style={{ padding: '0.85rem 1rem' }}>
+                                      <span style={{
+                                        padding: '3px 9px',
+                                        borderRadius: '999px',
+                                        fontSize: '0.72rem',
+                                        fontWeight: 800,
+                                        background: isPaid ? '#dcfce7' : '#fef3c7',
+                                        color: isPaid ? '#15803d' : '#b45309',
+                                        border: `1px solid ${isPaid ? '#86efac' : '#fde68a'}`
+                                      }}>
+                                        {isPaid ? '✓ PAID' : '⏳ PENDING CASH'}
+                                      </span>
+                                      {isPaid && pay.cash_collected_by && (
+                                        <div style={{ fontSize: '0.70rem', color: '#166534', marginTop: '3px' }}>
+                                          Collected by: <strong>{pay.cash_collected_by}</strong>
+                                        </div>
+                                      )}
+                                    </td>
+
+                                    <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
+                                      <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
+                                        {!isPaid && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleOpenCashConfirm(pay, pay.receipt_type === 'Order' ? 'order' : 'appointment')}
+                                            style={{
+                                              padding: '4px 10px',
+                                              background: '#b45309',
+                                              color: '#ffffff',
+                                              border: 'none',
+                                              borderRadius: '6px',
+                                              fontSize: '0.74rem',
+                                              fontWeight: 800,
+                                              cursor: 'pointer',
+                                              display: 'flex',
+                                              alignItems: 'center',
+                                              gap: '4px'
+                                            }}
+                                            title="Confirm physical cash received"
+                                          >
+                                            <CheckCircle2 size={12} />
+                                            <span>Confirm Cash</span>
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedShopReceiptForView({ receipt: pay, type: 'payment' })}
+                                          style={{
+                                            padding: '4px 8px',
+                                            background: '#f1f5f9',
+                                            border: '1px solid #cbd5e1',
+                                            borderRadius: '6px',
+                                            fontSize: '0.74rem',
+                                            fontWeight: 700,
+                                            color: '#334155',
+                                            cursor: 'pointer'
+                                          }}
+                                          title="View receipt"
+                                        >
+                                          <Eye size={12} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDownloadShopReceiptPdf(pay, 'payment')}
+                                          disabled={downloadingShopReceiptId === pay.id}
+                                          style={{
+                                            padding: '4px 8px',
+                                            background: isPaid ? '#0f2a56' : '#475569',
+                                            color: '#ffffff',
+                                            border: 'none',
+                                            borderRadius: '6px',
+                                            fontSize: '0.74rem',
+                                            fontWeight: 700,
+                                            cursor: downloadingShopReceiptId === pay.id ? 'not-allowed' : 'pointer'
+                                          }}
+                                          title="Download PDF"
+                                        >
+                                          <Download size={12} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handlePrintShopReceipt(pay, 'payment')}
+                                          style={{
+                                            padding: '4px 8px',
+                                            background: '#ffffff',
+                                            border: '1px solid #cbd5e1',
+                                            borderRadius: '6px',
+                                            fontSize: '0.74rem',
+                                            fontWeight: 700,
+                                            color: '#475569',
+                                            cursor: 'pointer'
+                                          }}
+                                          title="Print"
+                                        >
+                                          <Printer size={12} />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -3948,11 +4920,11 @@ export default function ShopDashboard({ shopUser, onLogout }) {
 
           {/* TAB 9: SHOP PROFILE & MULTI-SHOP MANAGEMENT (Requirement 2) */}
           {activeTab === 'profile' && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 1.2fr) minmax(300px, 1fr)', gap: '1.5rem', alignItems: 'start' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))', gap: '1.5rem', alignItems: 'start' }}>
               {/* Form Section */}
               <div style={{ background: '#ffffff', padding: '2rem', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '0.5rem' }}>
-                  <Store size={22} color="#0d7665" />
+                  <Store size={22} color="#0f2a56" />
                   <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a' }}>
                     Optical Shop Profile & Settings
                   </h2>
@@ -4039,7 +5011,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                         type="checkbox"
                         checked={Boolean(profileForm.home_visit_available)}
                         onChange={(e) => setProfileForm({ ...profileForm, home_visit_available: e.target.checked })}
-                        style={{ width: '18px', height: '18px', accentColor: '#0d7665', cursor: 'pointer' }}
+                        style={{ width: '18px', height: '18px', accentColor: '#0f2a56', cursor: 'pointer' }}
                       />
                       <div>
                         <div style={{ fontSize: '0.86rem', fontWeight: 700, color: '#0f172a' }}>
@@ -4080,7 +5052,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                     type="submit"
                     style={{
                       padding: '0.75rem 1.5rem',
-                      background: '#0d7665',
+                      background: '#0f2a56',
                       color: '#ffffff',
                       border: 'none',
                       borderRadius: '8px',
@@ -4099,7 +5071,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 <div style={{ background: '#ffffff', padding: '1.75rem', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem', borderBottom: '1px solid #f1f5f9', paddingBottom: '0.75rem' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <ShieldCheck size={20} color="#0d7665" />
+                      <ShieldCheck size={20} color="#0f2a56" />
                       <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0f172a' }}>
                         Shop Information Panel
                       </h3>
@@ -4282,7 +5254,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                     type="submit"
                     style={{
                       padding: '0.65rem 1.25rem',
-                      background: '#0d7665',
+                      background: '#0f2a56',
                       color: '#ffffff',
                       border: 'none',
                       borderRadius: '8px',
@@ -4367,7 +5339,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                     disabled={passwordLoading}
                     style={{
                       padding: '0.65rem 1.5rem',
-                      background: '#0d7665',
+                      background: '#0f2a56',
                       color: '#ffffff',
                       border: 'none',
                       borderRadius: '8px',
@@ -4415,7 +5387,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
           }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Edit size={20} color="#0d7665" />
+                <Edit size={20} color="#0f2a56" />
                 <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>
                   Edit Frame #{editingProduct.product_id}
                 </h3>
@@ -4602,7 +5574,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   type="submit"
                   style={{
                     padding: '0.65rem 1.5rem',
-                    background: '#0d7665',
+                    background: '#0f2a56',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '8px',
@@ -4657,7 +5629,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
             }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Glasses size={20} color="#0d7665" />
+                  <Glasses size={20} color="#0f2a56" />
                   Real Optical Spectacle Photos Gallery
                 </h3>
                 <p style={{ margin: '2px 0 0', fontSize: '0.80rem', color: '#64748b' }}>
@@ -4715,7 +5687,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       transition: 'all 0.15s ease'
                     }}
                     onMouseEnter={(e) => {
-                      e.currentTarget.style.borderColor = '#0d7665';
+                      e.currentTarget.style.borderColor = '#0f2a56';
                       e.currentTarget.style.boxShadow = '0 4px 6px rgba(13, 118, 101, 0.15)';
                     }}
                     onMouseLeave={(e) => {
@@ -4823,77 +5795,277 @@ export default function ShopDashboard({ shopUser, onLogout }) {
         </div>
       )}
 
-      {/* VIEW ORDER PRESCRIPTION MODAL */}
-      {viewOrderPrescription && (
-        <div style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          backgroundColor: 'rgba(15, 23, 42, 0.65)',
-          backdropFilter: 'blur(4px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 9999,
-          padding: '1rem'
-        }}>
+      {/* VIEW ORDER PRESCRIPTION & CUSTOMER REQUIREMENTS MODAL */}
+      {viewOrderPrescription && (() => {
+        const o = viewOrderPrescription;
+        const rx = o.prescription_details || {};
+        const odSph = rx.od_sph || rx.OD?.sph || rx.od?.sph || rx.right_sph || '-';
+        const odCyl = rx.od_cyl || rx.OD?.cyl || rx.od?.cyl || rx.right_cyl || '-';
+        const odAxis = rx.od_axis || rx.OD?.axis || rx.od?.axis || rx.right_axis || '-';
+        const odAdd = rx.od_add || rx.OD?.add || rx.od?.add || rx.right_add || '-';
+        const osSph = rx.os_sph || rx.OS?.sph || rx.os?.sph || rx.left_sph || '-';
+        const osCyl = rx.os_cyl || rx.OS?.cyl || rx.os?.cyl || rx.left_cyl || '-';
+        const osAxis = rx.os_axis || rx.OS?.axis || rx.os?.axis || rx.left_axis || '-';
+        const osAdd = rx.os_add || rx.OS?.add || rx.os?.add || rx.left_add || '-';
+        const hasStructuredRx = (odSph !== '-' || osSph !== '-' || odCyl !== '-' || osCyl !== '-');
+
+        return (
           <div style={{
-            background: '#ffffff',
-            borderRadius: '14px',
-            width: '100%',
-            maxWidth: '520px',
-            boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)',
-            border: '1px solid #e2e8f0',
-            padding: '1.75rem'
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9999,
+            padding: '1rem'
           }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-              <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>
-                Prescription for Order #{viewOrderPrescription.order_number}
-              </h3>
-              <button
-                onClick={() => setViewOrderPrescription(null)}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b' }}
-              >
-                <X size={20} />
-              </button>
-            </div>
-            <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '8px', border: '1px solid #e2e8f0', marginBottom: '1rem' }}>
-              <div style={{ fontSize: '0.80rem', color: '#64748b', marginBottom: '4px' }}>Customer:</div>
-              <div style={{ fontWeight: 800, color: '#0f172a', marginBottom: '10px' }}>{viewOrderPrescription.customer_name} ({viewOrderPrescription.customer_phone})</div>
-              {viewOrderPrescription.prescription_text && (
+            <div style={{
+              background: '#ffffff',
+              borderRadius: '16px',
+              width: '100%',
+              maxWidth: '640px',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)',
+              border: '1px solid #e2e8f0',
+              padding: '1.75rem'
+            }}>
+              {/* Header */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.25rem', borderBottom: '1px solid #f1f5f9', paddingBottom: '0.85rem' }}>
                 <div>
-                  <div style={{ fontSize: '0.80rem', color: '#64748b', marginBottom: '4px' }}>Prescription Details:</div>
-                  <pre style={{ margin: 0, padding: '0.65rem', background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '0.82rem', whiteSpace: 'pre-wrap', fontFamily: 'inherit' }}>
-                    {viewOrderPrescription.prescription_text}
-                  </pre>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: '#0f172a' }}>
+                      Customer Requirements & Prescription
+                    </h3>
+                    <span style={{ padding: '2px 8px', borderRadius: '6px', background: '#e0f2fe', color: '#0369a1', fontSize: '0.72rem', fontWeight: 800 }}>
+                      Order #{o.order_number}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '3px' }}>
+                    Placed on {o.created_at || 'Recent'} • Status: <strong style={{ color: '#0f2a56' }}>{o.status}</strong>
+                  </div>
                 </div>
-              )}
-              {viewOrderPrescription.prescription_url && (
-                <div style={{ marginTop: '10px' }}>
-                  <a
-                    href={viewOrderPrescription.prescription_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{ fontSize: '0.82rem', color: '#0284c7', fontWeight: 700, textDecoration: 'underline' }}
-                  >
-                    View / Download Uploaded Prescription File ↗
-                  </a>
+                <button
+                  onClick={() => setViewOrderPrescription(null)}
+                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', padding: '4px' }}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              {/* 1. Customer & Delivery Information */}
+              <div style={{ background: '#f8fafc', padding: '0.9rem 1rem', borderRadius: '10px', border: '1px solid #e2e8f0', marginBottom: '1rem' }}>
+                <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '6px' }}>
+                  Customer Details & Delivery Address
                 </div>
-              )}
-            </div>
-            <div style={{ textAlign: 'right' }}>
-              <button
-                onClick={() => setViewOrderPrescription(null)}
-                style={{ padding: '0.5rem 1.25rem', background: '#0d7665', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
-              >
-                Close
-              </button>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px', fontSize: '0.82rem' }}>
+                  <div>
+                    <span style={{ color: '#64748b' }}>Name: </span>
+                    <strong style={{ color: '#0f172a' }}>{o.customer_name}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: '#64748b' }}>Phone: </span>
+                    <strong style={{ color: '#0f172a' }}>{o.customer_phone}</strong>
+                  </div>
+                  {o.customer_email && (
+                    <div>
+                      <span style={{ color: '#64748b' }}>Email: </span>
+                      <strong style={{ color: '#0f172a' }}>{o.customer_email}</strong>
+                    </div>
+                  )}
+                  <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: '5px', marginTop: '2px' }}>
+                    <MapPin size={14} color="#0f2a56" style={{ flexShrink: 0 }} />
+                    <span style={{ color: '#334155', fontWeight: 600 }}>{o.customer_address || 'Customer address on profile'}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Frame & Order Details */}
+              <div style={{ background: '#ffffff', padding: '0.9rem 1rem', borderRadius: '10px', border: '1px solid #e2e8f0', marginBottom: '1rem' }}>
+                <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '8px' }}>
+                  Selected Frame Specifications
+                </div>
+                <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                  <div style={{ width: '60px', height: '42px', borderRadius: '6px', border: '1px solid #e2e8f0', background: '#fafafa', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0 }}>
+                    <img
+                      src={o.product_image || '/frames/kaggle/0_mt6960_0.png'}
+                      alt={o.product_name}
+                      style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                      onError={(e) => { e.target.src = '/frames/kaggle/0_mt6960_0.png'; }}
+                    />
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '0.90rem' }}>
+                      {o.brand ? `${o.brand} ` : ''}{o.frame_model || o.product_name}
+                    </div>
+                    <div style={{ fontSize: '0.76rem', color: '#64748b' }}>
+                      Colour: <strong style={{ color: '#334155' }}>{o.color || 'Standard'}</strong> • Material: <strong style={{ color: '#334155' }}>{o.material || 'Acetate'}</strong> • Size: {o.dimensions || '52-18-140 mm'}
+                    </div>
+                    <div style={{ fontSize: '0.78rem', color: '#0284c7', fontWeight: 700, marginTop: '2px' }}>
+                      Price: ₹{o.unit_price || o.price || o.total_amount} × {o.quantity || 1} = Total ₹{o.total_amount}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Customer Eyewear Requirements Answers */}
+              <div style={{ background: '#f0fdf4', padding: '0.9rem 1rem', borderRadius: '10px', border: '1px solid #bbf7d0', marginBottom: '1rem' }}>
+                <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#166534', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '8px' }}>
+                  Customer Eyewear Requirements
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px', fontSize: '0.80rem' }}>
+                  {/* Glasses Purpose */}
+                  <div>
+                    <div style={{ color: '#64748b', fontSize: '0.72rem' }}>Purpose of Glasses:</div>
+                    <div style={{ fontWeight: 800, color: '#0f172a', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <span style={{ padding: '2px 8px', borderRadius: '4px', background: '#e0e7ff', color: '#4338ca', fontSize: '0.76rem' }}>
+                        🎯 {o.glasses_purpose || 'Standard / Daily use'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Vision Test Required */}
+                  <div>
+                    <div style={{ color: '#64748b', fontSize: '0.72rem' }}>Home Vision Test Required:</div>
+                    <div style={{ fontWeight: 800, color: '#0f172a', marginTop: '2px' }}>
+                      {o.is_vision_test_required ? (
+                        <span style={{ padding: '2px 8px', borderRadius: '4px', background: '#fef3c7', color: '#b45309', fontSize: '0.76rem' }}>
+                          Yes, Vision Test Booked
+                        </span>
+                      ) : (
+                        <span style={{ padding: '2px 8px', borderRadius: '4px', background: '#f1f5f9', color: '#475569', fontSize: '0.76rem' }}>
+                          No, Has Prescription
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Vision Test Appointment Slot */}
+                  {o.is_vision_test_required && (
+                    <div style={{ gridColumn: '1 / -1', background: '#fffbeb', padding: '8px 10px', borderRadius: '6px', border: '1px solid #fde68a' }}>
+                      <div style={{ color: '#92400e', fontWeight: 700, fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                        <Calendar size={14} />
+                        <span>Booked Home Vision Test Appointment:</span>
+                      </div>
+                      <div style={{ color: '#78350f', fontWeight: 800, fontSize: '0.84rem', marginTop: '3px' }}>
+                        Date: {o.vision_test_date || 'Pending confirmation'} {o.vision_test_time ? `• Time Slot: ${o.vision_test_time}` : ''}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Recent Prescription Status */}
+                  <div>
+                    <div style={{ color: '#64748b', fontSize: '0.72rem' }}>Recent Eye Check Status (3 Months):</div>
+                    <div style={{ fontWeight: 700, color: '#334155', marginTop: '2px' }}>
+                      {o.has_recent_prescription || (o.is_vision_test_required ? 'No (Vision test requested)' : 'Yes (within 3 months)')}
+                    </div>
+                  </div>
+
+                  {/* Additional Notes */}
+                  {o.customer_notes && (
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <div style={{ color: '#64748b', fontSize: '0.72rem' }}>Customer Additional Notes:</div>
+                      <div style={{ fontWeight: 600, color: '#0f172a', background: '#ffffff', padding: '6px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', marginTop: '3px' }}>
+                        💬 {o.customer_notes}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 4. Prescription Details / File */}
+              <div style={{ background: '#f8fafc', padding: '0.9rem 1rem', borderRadius: '10px', border: '1px solid #e2e8f0', marginBottom: '1.25rem' }}>
+                <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '8px' }}>
+                  Prescription Details & Clinical Power
+                </div>
+
+                {hasStructuredRx ? (
+                  <div style={{ overflowX: 'auto', marginBottom: '10px' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', textAlign: 'center', background: '#ffffff', borderRadius: '6px', overflow: 'hidden', border: '1px solid #e2e8f0' }}>
+                      <thead>
+                        <tr style={{ background: '#f1f5f9', color: '#475569', fontWeight: 800 }}>
+                          <th style={{ padding: '6px 8px', textAlign: 'left' }}>Eye</th>
+                          <th style={{ padding: '6px 8px' }}>SPH</th>
+                          <th style={{ padding: '6px 8px' }}>CYL</th>
+                          <th style={{ padding: '6px 8px' }}>AXIS</th>
+                          <th style={{ padding: '6px 8px' }}>ADD</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style={{ borderTop: '1px solid #e2e8f0' }}>
+                          <td style={{ padding: '6px 8px', fontWeight: 700, textAlign: 'left', color: '#0284c7' }}>Right (OD)</td>
+                          <td style={{ padding: '6px 8px' }}>{odSph}</td>
+                          <td style={{ padding: '6px 8px' }}>{odCyl}</td>
+                          <td style={{ padding: '6px 8px' }}>{odAxis}</td>
+                          <td style={{ padding: '6px 8px' }}>{odAdd}</td>
+                        </tr>
+                        <tr style={{ borderTop: '1px solid #e2e8f0' }}>
+                          <td style={{ padding: '6px 8px', fontWeight: 700, textAlign: 'left', color: '#0f2a56' }}>Left (OS)</td>
+                          <td style={{ padding: '6px 8px' }}>{osSph}</td>
+                          <td style={{ padding: '6px 8px' }}>{osCyl}</td>
+                          <td style={{ padding: '6px 8px' }}>{osAxis}</td>
+                          <td style={{ padding: '6px 8px' }}>{osAdd}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                ) : o.prescription_text ? (
+                  <div style={{ marginBottom: '8px' }}>
+                    <pre style={{ margin: 0, padding: '0.65rem', background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '0.78rem', whiteSpace: 'pre-wrap', fontFamily: 'inherit' }}>
+                      {o.prescription_text}
+                    </pre>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '0.80rem', color: '#64748b', fontStyle: 'italic', marginBottom: '8px' }}>
+                    {o.is_vision_test_required ? 'Prescription will be recorded by the visiting optometrist during the home vision test.' : 'Plain / Zero power frame or prescription provided directly.'}
+                  </div>
+                )}
+
+                {/* Uploaded Document / File */}
+                {o.prescription_url && (
+                  <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #cbd5e1' }}>
+                    <a
+                      href={o.prescription_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '6px 12px',
+                        background: '#e0f2fe',
+                        color: '#0369a1',
+                        borderRadius: '6px',
+                        fontSize: '0.78rem',
+                        fontWeight: 700,
+                        textDecoration: 'none'
+                      }}
+                    >
+                      <FileText size={14} />
+                      <span>View Uploaded Prescription Document ↗</span>
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              {/* Close Button */}
+              <div style={{ textAlign: 'right' }}>
+                <button
+                  onClick={() => setViewOrderPrescription(null)}
+                  style={{ padding: '0.55rem 1.5rem', background: '#0f2a56', color: '#ffffff', border: 'none', borderRadius: '8px', fontWeight: 800, fontSize: '0.84rem', cursor: 'pointer' }}
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* HOME TRIAL REJECTION MODAL */}
       {trialRejectionModal && (
@@ -5096,7 +6268,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       key={frameIdStr}
                       onClick={() => setSelectedFinalFrameId(frameIdStr)}
                       style={{
-                        border: isSelected ? '2px solid #0d7665' : '1px solid #cbd5e1',
+                        border: isSelected ? '2px solid #0f2a56' : '1px solid #cbd5e1',
                         borderRadius: '8px',
                         padding: '10px',
                         cursor: 'pointer',
@@ -5105,7 +6277,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-                        <span style={{ fontSize: '0.75rem', fontWeight: 700, color: isSelected ? '#0d7665' : '#64748b' }}>
+                        <span style={{ fontSize: '0.75rem', fontWeight: 700, color: isSelected ? '#0f2a56' : '#64748b' }}>
                           {isSelected ? '✓ Selected' : 'Choose'}
                         </span>
                         <span style={{ fontSize: '0.75rem', fontWeight: 800 }}>₹{f.price}</span>
@@ -5139,7 +6311,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   disabled={!selectedFinalFrameId}
                   style={{
                     padding: '0.5rem 1.5rem',
-                    background: '#0d7665',
+                    background: '#0f2a56',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '6px',
@@ -5218,7 +6390,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 <button
                   type="submit"
                   disabled={!selectedDoctorIdToAssign}
-                  style={{ padding: '0.5rem 1.25rem', background: '#0d7665', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 800, fontSize: '0.82rem', cursor: selectedDoctorIdToAssign ? 'pointer' : 'not-allowed' }}
+                  style={{ padding: '0.5rem 1.25rem', background: '#0f2a56', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 800, fontSize: '0.82rem', cursor: selectedDoctorIdToAssign ? 'pointer' : 'not-allowed' }}
                 >
                   Assign Practitioner
                 </button>
@@ -5306,7 +6478,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
               </div>
 
               {/* Refraction Table (OD / OS) */}
-              <div style={{ border: '1px solid #e2e8f0', borderRadius: '8px', overflow: 'hidden', marginBottom: '1rem' }}>
+              <div style={{ border: '1px solid #e2e8f0', borderRadius: '8px', overflowX: 'auto', marginBottom: '1rem' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
                   <thead>
                     <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontWeight: 700 }}>
@@ -5443,7 +6615,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 </button>
                 <button
                   type="submit"
-                  style={{ padding: '0.55rem 1.5rem', background: '#0d7665', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
+                  style={{ padding: '0.55rem 1.5rem', background: '#0f2a56', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
                 >
                   Save Confirmed Prescription
                 </button>
@@ -5480,7 +6652,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.75rem' }}>
               <div>
-                <div style={{ fontSize: '0.74rem', color: '#0d7665', fontWeight: 800, textTransform: 'uppercase' }}>
+                <div style={{ fontSize: '0.74rem', color: '#0f2a56', fontWeight: 800, textTransform: 'uppercase' }}>
                   Optical Examination Record
                 </div>
                 <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: '#0f172a' }}>
@@ -5499,7 +6671,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
               Examined by <strong>{viewRxModal.optometrist_name}</strong> • {viewRxModal.shop_name} • {viewRxModal.recorded_at}
             </div>
 
-            <div style={{ border: '1px solid #cbd5e1', borderRadius: '8px', overflow: 'hidden', marginBottom: '1rem' }}>
+            <div style={{ border: '1px solid #cbd5e1', borderRadius: '8px', overflowX: 'auto', marginBottom: '1rem' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
                 <thead>
                   <tr style={{ background: '#f8fafc', borderBottom: '1px solid #cbd5e1', color: '#475569', fontWeight: 700 }}>
@@ -5537,7 +6709,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
             <div style={{ textAlign: 'right' }}>
               <button
                 onClick={() => setViewRxModal(null)}
-                style={{ padding: '0.5rem 1.25rem', background: '#0d7665', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
+                style={{ padding: '0.5rem 1.25rem', background: '#0f2a56', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
               >
                 Close
               </button>
@@ -5719,7 +6891,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       type="checkbox"
                       checked={editOptometristForm.is_active !== false}
                       onChange={(e) => setEditOptometristForm({ ...editOptometristForm, is_active: e.target.checked })}
-                      style={{ width: '16px', height: '16px', accentColor: '#0d7665', cursor: 'pointer' }}
+                      style={{ width: '16px', height: '16px', accentColor: '#0f2a56', cursor: 'pointer' }}
                     />
                     <div>
                       <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0f172a' }}>Account Active</div>
@@ -5734,7 +6906,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       type="checkbox"
                       checked={editOptometristForm.is_available !== false}
                       onChange={(e) => setEditOptometristForm({ ...editOptometristForm, is_available: e.target.checked })}
-                      style={{ width: '16px', height: '16px', accentColor: '#0d7665', cursor: 'pointer' }}
+                      style={{ width: '16px', height: '16px', accentColor: '#0f2a56', cursor: 'pointer' }}
                     />
                     <div>
                       <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0f172a' }}>Available on Schedule</div>
@@ -5754,7 +6926,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 </button>
                 <button
                   type="submit"
-                  style={{ padding: '0.60rem 1.5rem', background: '#0d7665', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
+                  style={{ padding: '0.60rem 1.5rem', background: '#0f2a56', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
                 >
                   Save Optometrist Changes
                 </button>
@@ -5791,7 +6963,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
           }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Stethoscope size={22} color="#0d7665" />
+                <Stethoscope size={22} color="#0f2a56" />
                 <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: '#0f172a' }}>
                   Add In-Shop Optometrist
                 </h3>
@@ -5952,7 +7124,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       type="checkbox"
                       checked={newDoctorForm.is_active !== false}
                       onChange={(e) => setNewDoctorForm({ ...newDoctorForm, is_active: e.target.checked })}
-                      style={{ width: '16px', height: '16px', accentColor: '#0d7665', cursor: 'pointer' }}
+                      style={{ width: '16px', height: '16px', accentColor: '#0f2a56', cursor: 'pointer' }}
                     />
                     <div>
                       <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0f172a' }}>Account Active</div>
@@ -5967,7 +7139,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       type="checkbox"
                       checked={newDoctorForm.is_available !== false}
                       onChange={(e) => setNewDoctorForm({ ...newDoctorForm, is_available: e.target.checked })}
-                      style={{ width: '16px', height: '16px', accentColor: '#0d7665', cursor: 'pointer' }}
+                      style={{ width: '16px', height: '16px', accentColor: '#0f2a56', cursor: 'pointer' }}
                     />
                     <div>
                       <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0f172a' }}>Available for Visits</div>
@@ -6012,7 +7184,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   type="submit"
                   style={{
                     padding: '0.65rem 1.5rem',
-                    background: '#0d7665',
+                    background: '#0f2a56',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '8px',
@@ -6060,7 +7232,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.25rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '1rem' }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Heart size={22} color="#0d7665" />
+                  <Heart size={22} color="#0f2a56" />
                   <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a' }}>
                     Customer Frame Preferences & Home Trial Kit
                   </h3>
@@ -6084,7 +7256,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
             </div>
 
             {customerPreferencesLoading ? (
-              <div style={{ padding: '3rem', textAlign: 'center', color: '#0d7665', fontWeight: 700 }}>
+              <div style={{ padding: '3rem', textAlign: 'center', color: '#0f2a56', fontWeight: 700 }}>
                 Loading verified customer preferences from store database...
               </div>
             ) : (
@@ -6093,10 +7265,10 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
                     <h4 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Eye size={16} color="#0d7665" />
+                      <Eye size={16} color="#0f2a56" />
                       Frames Selected for Home Trial ({(customerPreferencesModal.selected_frames || []).length})
                     </h4>
-                    <span style={{ fontSize: '0.72rem', color: '#0d7665', fontWeight: 700, background: '#f0fdf4', padding: '2px 8px', borderRadius: '4px' }}>
+                    <span style={{ fontSize: '0.72rem', color: '#0f2a56', fontWeight: 700, background: '#f0fdf4', padding: '2px 8px', borderRadius: '4px' }}>
                       Requested by Customer for Doorstep Try-On
                     </span>
                   </div>
@@ -6128,7 +7300,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               Dims: {frame.dimensions || '50-18-140 mm'}
                             </div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
-                              <span style={{ fontWeight: 800, color: '#0d7665', fontSize: '0.84rem' }}>
+                              <span style={{ fontWeight: 800, color: '#0f2a56', fontSize: '0.84rem' }}>
                                 ₹{frame.price ? Number(frame.price).toLocaleString('en-IN') : '1,999'}
                               </span>
                               <span style={{
@@ -6188,7 +7360,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               Dims: {frame.dimensions || '50-18-140 mm'}
                             </div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
-                              <span style={{ fontWeight: 800, color: '#0d7665', fontSize: '0.84rem' }}>
+                              <span style={{ fontWeight: 800, color: '#0f2a56', fontSize: '0.84rem' }}>
                                 ₹{frame.price ? Number(frame.price).toLocaleString('en-IN') : '1,999'}
                               </span>
                               <span style={{
@@ -6248,7 +7420,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               Dims: {frame.dimensions || '50-18-140 mm'}
                             </div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
-                              <span style={{ fontWeight: 800, color: '#0d7665', fontSize: '0.84rem' }}>
+                              <span style={{ fontWeight: 800, color: '#0f2a56', fontSize: '0.84rem' }}>
                                 ₹{frame.price ? Number(frame.price).toLocaleString('en-IN') : '1,999'}
                               </span>
                               <span style={{
@@ -6277,7 +7449,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 onClick={() => setCustomerPreferencesModal(null)}
                 style={{
                   padding: '0.60rem 1.5rem',
-                  background: '#0d7665',
+                  background: '#0f2a56',
                   color: '#ffffff',
                   border: 'none',
                   borderRadius: '8px',
@@ -6287,6 +7459,402 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 }}
               >
                 Close Customer Preferences
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ----------------- SHOP OWNER CASH COLLECTION CONFIRMATION MODAL ----------------- */}
+      {cashConfirmModal && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(15, 23, 42, 0.75)',
+          zIndex: 1100,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '1rem'
+        }}>
+          <div style={{
+            background: '#ffffff',
+            borderRadius: '16px',
+            maxWidth: '500px',
+            width: '100%',
+            padding: '1.75rem',
+            boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <CheckCircle2 size={22} color="#0f2a56" />
+                <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: '#0f172a' }}>
+                  Confirm Physical Cash Collection
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCashConfirmModal(null)}
+                style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <p style={{ margin: '0 0 1.25rem 0', fontSize: '0.82rem', color: '#64748b', lineHeight: 1.45 }}>
+              Confirm physical receipt of cash for {cashConfirmModal.type === 'order' ? 'Order' : 'Appointment'}{' '}
+              <strong>#{cashConfirmModal.item.order_number || cashConfirmModal.item.appointment_code || cashConfirmModal.item.appointment_id || cashConfirmModal.item.id}</strong>.
+              This will transition payment status to <strong>PAID</strong> and generate an official paid receipt.
+            </p>
+
+            <form onSubmit={handleSubmitCashConfirm}>
+              <div style={{ marginBottom: '1rem' }}>
+                <label style={{ display: 'block', fontSize: '0.80rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
+                  Amount Received (₹) *
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  required
+                  value={cashForm.amount}
+                  onChange={(e) => setCashForm({ ...cashForm, amount: e.target.value })}
+                  style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.90rem', fontWeight: 800, boxSizing: 'border-box' }}
+                />
+              </div>
+
+              <div style={{ marginBottom: '1rem' }}>
+                <label style={{ display: 'block', fontSize: '0.80rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
+                  Cash Received By (Collector Name / Role) *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Store Manager, Visiting Optometrist"
+                  value={cashForm.collector_name}
+                  onChange={(e) => setCashForm({ ...cashForm, collector_name: e.target.value })}
+                  style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem', boxSizing: 'border-box' }}
+                />
+              </div>
+
+              <div style={{ marginBottom: '1rem' }}>
+                <label style={{ display: 'block', fontSize: '0.80rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
+                  Cash Reference / Transaction Memo
+                </label>
+                <input
+                  type="text"
+                  value={cashForm.transaction_id}
+                  onChange={(e) => setCashForm({ ...cashForm, transaction_id: e.target.value })}
+                  style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.82rem', fontFamily: 'monospace', boxSizing: 'border-box' }}
+                />
+              </div>
+
+              <div style={{ marginBottom: '1.25rem' }}>
+                <label style={{ display: 'block', fontSize: '0.80rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
+                  Internal Store Notes (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="e.g. Cash collected upon home delivery verification"
+                  value={cashForm.notes}
+                  onChange={(e) => setCashForm({ ...cashForm, notes: e.target.value })}
+                  style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                />
+              </div>
+
+              {cashSuccessMsg && (
+                <div style={{ background: '#dcfce7', border: '1px solid #86efac', padding: '0.75rem', borderRadius: '8px', color: '#15803d', fontSize: '0.80rem', fontWeight: 700, marginBottom: '1rem' }}>
+                  ✓ {cashSuccessMsg}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => setCashConfirmModal(null)}
+                  style={{
+                    padding: '0.6rem 1.15rem',
+                    background: '#f1f5f9',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '8px',
+                    fontSize: '0.82rem',
+                    fontWeight: 700,
+                    color: '#475569',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={cashSubmitting}
+                  style={{
+                    padding: '0.6rem 1.35rem',
+                    background: '#0f2a56',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '8px',
+                    fontSize: '0.82rem',
+                    fontWeight: 800,
+                    cursor: cashSubmitting ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}
+                >
+                  <CheckCircle2 size={15} />
+                  <span>{cashSubmitting ? 'Confirming...' : 'Confirm Cash Collection'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ----------------- SHOP OWNER DETAILED RECEIPT VIEW MODAL ----------------- */}
+      {selectedShopReceiptForView && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(15, 23, 42, 0.8)',
+          zIndex: 1100,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '1rem'
+        }}>
+          <div style={{
+            background: '#ffffff',
+            borderRadius: '16px',
+            maxWidth: '650px',
+            width: '100%',
+            maxHeight: '92vh',
+            display: 'flex',
+            flexDirection: 'column',
+            boxShadow: '0 25px 50px -12px rgba(0,0,0,0.3)',
+            overflow: 'hidden'
+          }}>
+            {/* Header */}
+            <div style={{
+              padding: '1rem 1.5rem',
+              borderBottom: '1px solid #e2e8f0',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              background: '#f8fafc'
+            }}>
+              <span style={{ fontSize: '0.84rem', fontWeight: 800, color: '#334155' }}>
+                Store Copy: {selectedShopReceiptForView.type === 'appointment' ? 'Appointment Confirmation' : 'Payment Receipt'}
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadShopReceiptPdf(selectedShopReceiptForView.receipt, selectedShopReceiptForView.type)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '0.4rem 0.75rem',
+                    background: '#0f2a56',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '6px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <Download size={13} />
+                  <span>Download PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePrintShopReceipt(selectedShopReceiptForView.receipt, selectedShopReceiptForView.type)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '0.4rem 0.75rem',
+                    background: '#ffffff',
+                    color: '#334155',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '6px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <Printer size={13} />
+                  <span>Print</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedShopReceiptForView(null)}
+                  style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+
+            {/* Document Body */}
+            <div style={{ flex: 1, overflowY: 'auto', padding: '2rem', background: '#f1f5f9' }}>
+              <div style={{
+                background: '#ffffff',
+                border: '1px solid #cbd5e1',
+                borderRadius: '12px',
+                padding: '2rem',
+                boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)'
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #0f2a56', paddingBottom: '1rem', marginBottom: '1.25rem' }}>
+                  <div>
+                    <div style={{ fontSize: '1.5rem', fontWeight: 900, color: '#0f2a56', letterSpacing: '-0.5px' }}>
+                      EyeReach
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                      Optical Store Management & Dispensing Network
+                    </div>
+                    <div style={{ fontSize: '0.78rem', color: '#334155', marginTop: '4px' }}>
+                      Store: <strong>{selectedShopReceiptForView.receipt.shop_name}</strong>
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <span style={{
+                      padding: '3px 10px',
+                      borderRadius: '6px',
+                      fontSize: '0.75rem',
+                      fontWeight: 800,
+                      background: selectedShopReceiptForView.type === 'appointment' ? '#dcfce7' : ((selectedShopReceiptForView.receipt.payment_status || '').toUpperCase() === 'PAID' ? '#dcfce7' : '#fef3c7'),
+                      color: selectedShopReceiptForView.type === 'appointment' ? '#15803d' : ((selectedShopReceiptForView.receipt.payment_status || '').toUpperCase() === 'PAID' ? '#15803d' : '#b45309')
+                    }}>
+                      {selectedShopReceiptForView.type === 'appointment' ? (selectedShopReceiptForView.receipt.appointment_status || 'CONFIRMED') : (selectedShopReceiptForView.receipt.payment_status || 'PAID')}
+                    </span>
+                    <div style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.85rem', color: '#0f172a', marginTop: '6px' }}>
+                      {selectedShopReceiptForView.receipt.receipt_number}
+                    </div>
+                    <div style={{ fontSize: '0.70rem', color: '#64748b', marginTop: '2px' }}>
+                      Issued: {selectedShopReceiptForView.receipt.confirmation_date || (selectedShopReceiptForView.receipt.created_at ? new Date(selectedShopReceiptForView.receipt.created_at).toLocaleDateString() : 'N/A')}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Info Cards Grid */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '1.25rem' }}>
+                  <div style={{ background: '#f8fafc', padding: '0.85rem', borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '0.78rem' }}>
+                    <div style={{ fontWeight: 800, textTransform: 'uppercase', color: '#475569', fontSize: '0.70rem', marginBottom: '4px' }}>
+                      Customer Record
+                    </div>
+                    <div style={{ fontWeight: 700, color: '#0f172a' }}>{selectedShopReceiptForView.receipt.customer_name}</div>
+                    <div style={{ color: '#475569' }}>📞 {selectedShopReceiptForView.receipt.customer_phone}</div>
+                    {selectedShopReceiptForView.receipt.customer_email && <div style={{ color: '#475569' }}>✉️ {selectedShopReceiptForView.receipt.customer_email}</div>}
+                    {selectedShopReceiptForView.receipt.appointment_location && (
+                      <div style={{ color: '#64748b', marginTop: '2px' }}>📍 {selectedShopReceiptForView.receipt.appointment_location}</div>
+                    )}
+                  </div>
+
+                  <div style={{ background: '#f8fafc', padding: '0.85rem', borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '0.78rem' }}>
+                    <div style={{ fontWeight: 800, textTransform: 'uppercase', color: '#475569', fontSize: '0.70rem', marginBottom: '4px' }}>
+                      Store Information
+                    </div>
+                    <div style={{ fontWeight: 700, color: '#0f172a' }}>{selectedShopReceiptForView.receipt.shop_name}</div>
+                    {selectedShopReceiptForView.receipt.shop_phone && <div style={{ color: '#475569' }}>📞 {selectedShopReceiptForView.receipt.shop_phone}</div>}
+                    {selectedShopReceiptForView.receipt.shop_address && <div style={{ color: '#64748b' }}>📍 {selectedShopReceiptForView.receipt.shop_address}</div>}
+                    {selectedShopReceiptForView.type === 'appointment' && (
+                      <div style={{ color: '#0f2a56', fontWeight: 700, marginTop: '2px' }}>
+                        Optometrist: {selectedShopReceiptForView.receipt.doctor_name || 'Designated Optometrist'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Particulars Table */}
+                {selectedShopReceiptForView.type === 'appointment' ? (
+                  <div>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.80rem', marginBottom: '1rem' }}>
+                      <thead>
+                        <tr style={{ background: '#f1f5f9', borderBottom: '1px solid #cbd5e1', textAlign: 'left', color: '#334155' }}>
+                          <th style={{ padding: '8px 10px' }}>Service Category</th>
+                          <th style={{ padding: '8px 10px' }}>Appointment Code</th>
+                          <th style={{ padding: '8px 10px' }}>Scheduled Date</th>
+                          <th style={{ padding: '8px 10px' }}>Slot Time</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                          <td style={{ padding: '8px 10px', fontWeight: 700 }}>
+                            {selectedShopReceiptForView.receipt.service_type === 'frame_trial' ? 'Doorstep Frame Trial' : selectedShopReceiptForView.receipt.service_type === 'vision_test' ? 'Home Vision Test' : 'Doorstep Optical Service'}
+                          </td>
+                          <td style={{ padding: '8px 10px', fontFamily: 'monospace' }}>{selectedShopReceiptForView.receipt.appointment_code}</td>
+                          <td style={{ padding: '8px 10px' }}>{selectedShopReceiptForView.receipt.appointment_date}</td>
+                          <td style={{ padding: '8px 10px' }}>{selectedShopReceiptForView.receipt.appointment_time}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+
+                    {selectedShopReceiptForView.receipt.reschedule_history && (
+                      <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: '0.65rem 0.85rem', borderRadius: '6px', fontSize: '0.74rem', color: '#1d4ed8', marginBottom: '1rem' }}>
+                        <strong>Reschedule Record:</strong> {selectedShopReceiptForView.receipt.reschedule_history}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.80rem', marginBottom: '1rem' }}>
+                      <thead>
+                        <tr style={{ background: '#f1f5f9', borderBottom: '1px solid #cbd5e1', textAlign: 'left', color: '#334155' }}>
+                          <th style={{ padding: '8px 10px' }}>Description</th>
+                          <th style={{ padding: '8px 10px' }}>Reference</th>
+                          <th style={{ padding: '8px 10px' }}>Mode</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right' }}>Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                          <td style={{ padding: '8px 10px', fontWeight: 700 }}>{selectedShopReceiptForView.receipt.description}</td>
+                          <td style={{ padding: '8px 10px', fontFamily: 'monospace' }}>{selectedShopReceiptForView.receipt.order_number || selectedShopReceiptForView.receipt.appointment_code || 'N/A'}</td>
+                          <td style={{ padding: '8px 10px' }}>{selectedShopReceiptForView.receipt.payment_method || 'Cash'}</td>
+                          <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 800, fontSize: '0.90rem' }}>
+                            ₹{(selectedShopReceiptForView.receipt.amount || 0).toFixed(2)}
+                          </td>
+                        </tr>
+                        <tr style={{ background: '#f8fafc', fontWeight: 800 }}>
+                          <td colSpan={3} style={{ padding: '8px 10px', textAlign: 'right' }}>Total Amount:</td>
+                          <td style={{ padding: '8px 10px', textAlign: 'right', color: '#0f2a56', fontSize: '0.95rem' }}>
+                            ₹{(selectedShopReceiptForView.receipt.amount || 0).toFixed(2)}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+
+                    {selectedShopReceiptForView.receipt.cash_collected_by && (
+                      <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', padding: '0.65rem 0.85rem', borderRadius: '6px', fontSize: '0.74rem', color: '#166534', marginBottom: '1rem' }}>
+                        ✓ <strong>Verified Payment:</strong> Cash received and validated by <strong>{selectedShopReceiptForView.receipt.cash_collected_by}</strong>.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div style={{ borderTop: '1px dashed #cbd5e1', paddingTop: '0.75rem', fontSize: '0.70rem', color: '#94a3b8', textAlign: 'center' }}>
+                  Authentic EyeReach Digital Document • Verified Optical Network Certificate • Internal Store Audit Copy
+                </div>
+              </div>
+            </div>
+
+            <div style={{ padding: '0.85rem 1.5rem', borderTop: '1px solid #e2e8f0', textAlign: 'right', background: '#ffffff' }}>
+              <button
+                type="button"
+                onClick={() => setSelectedShopReceiptForView(null)}
+                style={{
+                  padding: '0.55rem 1.25rem',
+                  background: '#f1f5f9',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '8px',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  color: '#475569',
+                  cursor: 'pointer'
+                }}
+              >
+                Close
               </button>
             </div>
           </div>

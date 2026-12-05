@@ -79,7 +79,7 @@ export default function BusinessModelModal({ isOpen, onClose }) {
           {/* SECTION 1: MODULE 11 - B2B BUSINESS MODEL */}
           <div style={{ marginBottom: '2.5rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '1rem' }}>
-              <Building size={22} color="#0d7665" />
+              <Building size={22} color="#0f2a56" />
               <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a' }}>
                 Module 11: B2B Optical Store SaaS Business Model
               </h3>
@@ -102,7 +102,7 @@ export default function BusinessModelModal({ isOpen, onClose }) {
                 padding: '1.25rem'
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.5rem' }}>
-                  <DollarSign size={20} color="#0d7665" />
+                  <DollarSign size={20} color="#0f2a56" />
                   <strong style={{ color: '#0f172a', fontSize: '1rem' }}>Store Subscription Tiers</strong>
                 </div>
                 <ul style={{ margin: '0.5rem 0 0 0', paddingLeft: '1.2rem', color: '#475569', fontSize: '0.85rem', lineHeight: 1.6 }}>

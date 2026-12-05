@@ -34,16 +34,25 @@ import {
   ShieldCheck,
   Download,
   Package,
-  Truck
+  Truck,
+  Printer,
+  Edit3,
+  CreditCard,
+  Smartphone,
+  Landmark,
+  Wallet
 } from 'lucide-react';
 import ProductDetailModal from '../ProductDetailModal';
+import AiRequirementAssistantModal from './AiRequirementAssistantModal';
 
 export default function CustomerPortal({
   customerUser,
   onOpenScan,
   onOpenTryOn,
   onOpenAppointment,
-  detectedFaceData
+  detectedFaceData,
+  autoOpenCart = false,
+  onCartDrawerClosed
 }) {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -88,6 +97,25 @@ export default function CustomerPortal({
   const [showCartDrawer, setShowCartDrawer] = useState(false);
   const [cartLoading, setCartLoading] = useState(false);
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (autoOpenCart) {
+      fetchCart();
+      setShowCartDrawer(true);
+    }
+  }, [autoOpenCart]);
+
+  const closeCartDrawer = () => {
+    setShowCartDrawer(false);
+    if (onCartDrawerClosed) onCartDrawerClosed();
+  };
+
+  // AI Requirement Assistant State (Process 5)
+  const [showAiAssistantModal, setShowAiAssistantModal] = useState(false);
+  const [aiAssistantTargetProduct, setAiAssistantTargetProduct] = useState(null);
+  const [aiAssistantInitialRequirement, setAiAssistantInitialRequirement] = useState(null);
+  const [aiAssistantEditCartItemId, setAiAssistantEditCartItemId] = useState(null);
+  const [aiAssistantTriggerSource, setAiAssistantTriggerSource] = useState(null); // 'add_to_cart' | 'go_to_cart' | 'edit_cart_item'
   const [checkoutForm, setCheckoutForm] = useState({
     name: customerUser?.name || '',
     mobile: customerUser?.mobile || '',
@@ -97,7 +125,13 @@ export default function CustomerPortal({
     prescription_text: '',
     prescription_url: '',
     is_home_trial: false,
-    notes: ''
+    notes: '',
+    payment_method: 'Cash on Delivery',
+    upi_id: '',
+    card_number: '',
+    card_expiry: '',
+    card_cvv: '',
+    net_banking_bank: 'HDFC Bank'
   });
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [checkoutResult, setCheckoutResult] = useState(null);
@@ -152,11 +186,21 @@ export default function CustomerPortal({
   const [cancelling, setCancelling] = useState(false);
   const [personalizedSuggestions, setPersonalizedSuggestions] = useState([]);
 
+  // Receipts State (Part 1, 2, 3)
+  const [showReceiptsModal, setShowReceiptsModal] = useState(false);
+  const [receiptsTab, setReceiptsTab] = useState('appointments'); // 'appointments' | 'payments'
+  const [appointmentReceipts, setAppointmentReceipts] = useState([]);
+  const [paymentReceipts, setPaymentReceipts] = useState([]);
+  const [receiptsLoading, setReceiptsLoading] = useState(false);
+  const [viewingReceipt, setViewingReceipt] = useState(null); // { receipt, type: 'appointment' | 'payment' }
+  const [downloadingReceiptId, setDownloadingReceiptId] = useState(null);
+
   const fetchAvailableSlots = async (targetDate) => {
     if (!targetDate) return;
     setLoadingSlots(true);
     try {
-      const res = await axios.get(`/api/customer/available-slots?date=${targetDate}&shop_id=${selectedShopId || ''}`);
+      const shopParam = selectedShopId ? `&shop_id=${selectedShopId}` : '';
+      const res = await axios.get(`/api/customer/available-slots?date=${targetDate}${shopParam}`);
       if (res.data?.slots) {
         setAvailableSlots(res.data.slots);
         const avail = res.data.slots.find(s => s.is_available);
@@ -174,7 +218,8 @@ export default function CustomerPortal({
   const fetchRescheduleSlots = async (targetDate, shopId) => {
     if (!targetDate) return;
     try {
-      const res = await axios.get(`/api/customer/available-slots?date=${targetDate}&shop_id=${shopId || ''}`);
+      const shopParam = shopId ? `&shop_id=${shopId}` : '';
+      const res = await axios.get(`/api/customer/available-slots?date=${targetDate}${shopParam}`);
       if (res.data?.slots) {
         setRescheduleSlots(res.data.slots);
         const avail = res.data.slots.find(s => s.is_available);
@@ -334,10 +379,212 @@ export default function CustomerPortal({
     }
   };
 
+  // Fetch customer receipts (Appointment Confirmations & Payment Receipts)
+  const fetchCustomerReceipts = async () => {
+    setReceiptsLoading(true);
+    try {
+      const token = localStorage.getItem('smartframe_token');
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const params = customerUser?.mobile ? { customer_phone: customerUser.mobile } : {};
+
+      const [apptRes, payRes] = await Promise.all([
+        axios.get('/api/customer/receipts/appointments', { headers, params }).catch(() => ({ data: [] })),
+        axios.get('/api/customer/receipts/payments', { headers, params }).catch(() => ({ data: [] }))
+      ]);
+
+      if (Array.isArray(apptRes.data)) {
+        setAppointmentReceipts(apptRes.data);
+      }
+      if (Array.isArray(payRes.data)) {
+        setPaymentReceipts(payRes.data);
+      }
+    } catch (err) {
+      console.warn('Error fetching customer receipts:', err);
+    } finally {
+      setReceiptsLoading(false);
+    }
+  };
+
+  const handleDownloadReceiptPdf = async (receipt, type) => {
+    try {
+      setDownloadingReceiptId(receipt.id);
+      const token = localStorage.getItem('smartframe_token');
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const params = customerUser?.mobile ? { customer_phone: customerUser.mobile } : {};
+      const endpoint = type === 'appointment' ? 'appointments' : 'payments';
+      const url = `/api/customer/receipts/${endpoint}/${receipt.id}/download`;
+
+      const response = await axios.get(url, {
+        headers,
+        params,
+        responseType: 'blob'
+      });
+
+      const blob = new Blob([response.data], { type: 'application/pdf' });
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.setAttribute(
+        'download',
+        `${type === 'appointment' ? 'Appointment_Confirmation' : 'Payment_Receipt'}_${receipt.receipt_number}.pdf`
+      );
+      document.body.appendChild(link);
+      link.click();
+      link.parentNode.removeChild(link);
+      window.URL.revokeObjectURL(downloadUrl);
+      showToast('Receipt PDF Downloaded');
+    } catch (err) {
+      alert('Failed to download PDF receipt. Please verify authentication.');
+      console.error(err);
+    } finally {
+      setDownloadingReceiptId(null);
+    }
+  };
+
+  const handlePrintReceipt = (receipt, type) => {
+    const isAppt = type === 'appointment';
+    const printWindow = window.open('', '_blank', 'width=800,height=900');
+    if (!printWindow) {
+      alert('Please allow popups to print the receipt.');
+      return;
+    }
+    const html = `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <title>${receipt.receipt_number} - EyeReach Receipt</title>
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 30px; color: #1e293b; }
+            .header { border-bottom: 2px solid #0f2a56; padding-bottom: 15px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-start; }
+            .logo { font-size: 24px; font-weight: 800; color: #0f2a56; }
+            .tagline { font-size: 11px; color: #64748b; }
+            .badge { background: #f0fdf4; border: 1px solid #86efac; color: #166534; padding: 4px 10px; border-radius: 6px; font-weight: 700; font-size: 13px; text-transform: uppercase; }
+            .badge-pending { background: #fef3c7; border: 1px solid #fde68a; color: #b45309; }
+            .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
+            .card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 15px; }
+            .card h4 { margin: 0 0 10px 0; font-size: 12px; text-transform: uppercase; color: #475569; letter-spacing: 0.5px; }
+            .card p { margin: 4px 0; font-size: 13px; }
+            table { width: 100%; border-collapse: collapse; margin-top: 15px; margin-bottom: 20px; }
+            th, td { border: 1px solid #e2e8f0; padding: 10px; font-size: 13px; text-align: left; }
+            th { background: #f1f5f9; font-weight: 700; color: #334155; }
+            .total-row { background: #f8fafc; font-weight: bold; font-size: 14px; }
+            .footer { margin-top: 30px; padding-top: 15px; border-top: 1px dashed #cbd5e1; font-size: 11px; color: #64748b; text-align: center; }
+            @media print { body { padding: 0; } }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <div class="logo">EyeReach</div>
+              <div class="tagline">Smart Optical Care & Doorstep Vision Services</div>
+              <p style="margin: 5px 0 0 0; font-size: 12px; color: #475569;">
+                Partner Store: <strong>${receipt.shop_name || 'EyeReach Partner Store'}</strong>
+              </p>
+            </div>
+            <div style="text-align: right;">
+              <span class="badge ${!isAppt && receipt.payment_status !== 'Paid' ? 'badge-pending' : ''}">
+                ${isAppt ? (receipt.appointment_status || 'CONFIRMED') : (receipt.payment_status || 'PAID')}
+              </span>
+              <p style="margin: 8px 0 0 0; font-size: 12px; font-family: monospace; font-weight: bold;">
+                ${receipt.receipt_number}
+              </p>
+              <p style="margin: 3px 0 0 0; font-size: 11px; color: #64748b;">
+                ${receipt.confirmation_date || (receipt.created_at ? new Date(receipt.created_at).toLocaleDateString() : new Date().toLocaleDateString())}
+              </p>
+            </div>
+          </div>
+
+          <h3 style="margin-top: 0; color: #0f172a;">
+            ${isAppt ? 'Official Appointment Confirmation Document' : 'Official Payment & Tax Invoice Receipt'}
+          </h3>
+
+          <div class="grid">
+            <div class="card">
+              <h4>Customer Information</h4>
+              <p><strong>Name:</strong> ${receipt.customer_name || 'Valued Customer'}</p>
+              <p><strong>Phone:</strong> ${receipt.customer_phone || 'N/A'}</p>
+              ${receipt.customer_email ? `<p><strong>Email:</strong> ${receipt.customer_email}</p>` : ''}
+              ${receipt.appointment_location ? `<p><strong>Location:</strong> ${receipt.appointment_location}</p>` : ''}
+            </div>
+            <div class="card">
+              <h4>Optical Clinic & Provider</h4>
+              <p><strong>Store:</strong> ${receipt.shop_name || 'EyeReach Partner Store'}</p>
+              ${receipt.shop_phone ? `<p><strong>Phone:</strong> ${receipt.shop_phone}</p>` : ''}
+              ${receipt.shop_address ? `<p><strong>Address:</strong> ${receipt.shop_address}</p>` : ''}
+              ${isAppt && receipt.doctor_name ? `<p><strong>Assigned Optometrist:</strong> ${receipt.doctor_name}</p>` : ''}
+            </div>
+          </div>
+
+          ${isAppt ? `
+            <table>
+              <thead>
+                <tr>
+                  <th>Service Type</th>
+                  <th>Appointment Reference</th>
+                  <th>Scheduled Date</th>
+                  <th>Scheduled Time</th>
+                  <th>Version</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>${receipt.service_type === 'frame_trial' ? 'Doorstep Frame Trial' : receipt.service_type === 'vision_test' ? 'Home Vision Refraction Test' : 'Comprehensive Doorstep Service'}</strong></td>
+                  <td>${receipt.appointment_code || receipt.appointment_id}</td>
+                  <td>${receipt.appointment_date}</td>
+                  <td>${receipt.appointment_time}</td>
+                  <td>v${receipt.version || 1}</td>
+                </tr>
+              </tbody>
+            </table>
+            ${receipt.reschedule_history ? `<div style="font-size: 12px; color: #0284c7; background: #f0f9ff; padding: 10px; border-radius: 6px; margin-bottom: 15px;"><strong>Reschedule History:</strong> ${receipt.reschedule_history}</div>` : ''}
+          ` : `
+            <table>
+              <thead>
+                <tr>
+                  <th>Description</th>
+                  <th>Reference</th>
+                  <th>Payment Method</th>
+                  <th>Transaction ID</th>
+                  <th style="text-align: right;">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>${receipt.description || 'Optical Products / Consultation Service'}</td>
+                  <td>${receipt.order_number || receipt.appointment_code || 'N/A'}</td>
+                  <td>${receipt.payment_method || 'Cash'}</td>
+                  <td>${receipt.transaction_id || 'N/A'}</td>
+                  <td style="text-align: right; font-weight: bold; font-size: 15px;">₹${(receipt.amount || 0).toFixed(2)}</td>
+                </tr>
+                <tr class="total-row">
+                  <td colspan="4" style="text-align: right;">Total Received:</td>
+                  <td style="text-align: right; color: #0f2a56;">₹${(receipt.amount || 0).toFixed(2)}</td>
+                </tr>
+              </tbody>
+            </table>
+            ${receipt.cash_collected_by ? `<div style="font-size: 12px; color: #166534; background: #f0fdf4; padding: 10px; border-radius: 6px; margin-bottom: 15px;"><strong>Verified Payment:</strong> Cash payment collected and validated by <strong>${receipt.cash_collected_by}</strong>.</div>` : ''}
+          `}
+
+          <div class="footer">
+            <p>This is an authentic computer-generated receipt issued by EyeReach in partnership with licensed optical dispensaries.</p>
+            <p>For questions or assistance, please contact your optical store partner or EyeReach Customer Support.</p>
+          </div>
+        </body>
+      </html>
+    `;
+    printWindow.document.write(html);
+    printWindow.document.close();
+    printWindow.focus();
+    setTimeout(() => {
+      printWindow.print();
+    }, 400);
+  };
+
   useEffect(() => {
     fetchCart();
     fetchNotifications();
     fetchCustomerOrders();
+    fetchCustomerReceipts();
   }, [customerUser?.mobile]);
 
   // Fetch latest customer appointments from backend
@@ -565,6 +812,90 @@ export default function CustomerPortal({
     }
   };
 
+  // Trigger AI Requirement Assistant on Add to Cart (Process 5)
+  const handleTriggerAiAssistantForAddToCart = (prod) => {
+    setAiAssistantTargetProduct(prod);
+    setAiAssistantInitialRequirement(null);
+    setAiAssistantEditCartItemId(null);
+    setAiAssistantTriggerSource('add_to_cart');
+    setShowAiAssistantModal(true);
+  };
+
+  // Trigger AI Requirement Assistant to Edit Cart Item Answers
+  const handleEditCartItemAnswers = (item) => {
+    setAiAssistantTargetProduct({
+      id: item.product_id,
+      name: item.name,
+      brand: item.brand,
+      price: item.price,
+      front_image: item.front_image,
+      shop_id: item.shop?.id || 1,
+      color: item.color,
+      shape: item.shape
+    });
+    setAiAssistantInitialRequirement(item.requirement);
+    setAiAssistantEditCartItemId(item.id);
+    setAiAssistantTriggerSource('edit_cart_item');
+    setShowAiAssistantModal(true);
+  };
+
+  const handleViewPrescriptionDocument = async (fileUrl) => {
+    if (!fileUrl) return;
+    try {
+      const token = localStorage.getItem('smartframe_token');
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await axios.get(fileUrl, { headers, responseType: 'blob' });
+      const blobUrl = URL.createObjectURL(res.data);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      console.error('Failed to load prescription document:', err);
+      alert(err.response?.data?.detail || 'Unable to open prescription image.');
+    }
+  };
+
+  // Open Shopping Cart directly (Customer Experience Fix)
+  const handleOpenCartDrawer = () => {
+    fetchCart();
+    setShowCartDrawer(true);
+  };
+
+  // Keep backwards compatibility
+  const handleTriggerAiAssistantForGoToCart = () => {
+    fetchCart();
+    setShowCartDrawer(true);
+  };
+
+  // Callback when AI Requirement Assistant is confirmed
+  const handleAiAssistantConfirmed = (result) => {
+    setShowAiAssistantModal(false);
+    setAiAssistantTargetProduct(null);
+    setAiAssistantInitialRequirement(null);
+    setAiAssistantEditCartItemId(null);
+    fetchCart();
+    if (result?.targetProduct && !result?.alreadyAddedToCart && !result?.editMode) {
+      handleAddToCart(result.targetProduct, result?.requestFrameTrial);
+    }
+    if (result?.goToCart) {
+      setShowCartDrawer(true);
+    }
+  };
+
+  // Validate cart items and proceed to checkout
+  const handleProceedToCheckout = () => {
+    if (!cartItems || cartItems.length === 0) {
+      alert('Your cart is empty. Please select frames and answer the requirements.');
+      return;
+    }
+    const missingReqItem = cartItems.find(i => !i.has_requirement);
+    if (missingReqItem) {
+      alert(`Please answer the required eyewear questions for "${missingReqItem.name}" before proceeding to checkout.`);
+      handleEditCartItemAnswers(missingReqItem);
+      return;
+    }
+    setShowCartDrawer(false);
+    setCheckoutModalOpen(true);
+  };
+
   // Add Item to Cart
   const handleAddToCart = async (prod, selectedForTrial = false) => {
     try {
@@ -664,7 +995,8 @@ export default function CustomerPortal({
         prescription_text: checkoutForm.prescription_text.trim() || null,
         prescription_url: checkoutForm.prescription_url.trim() || null,
         is_home_trial: checkoutForm.is_home_trial,
-        notes: checkoutForm.notes.trim() || null
+        notes: checkoutForm.notes.trim() || null,
+        payment_method: checkoutForm.payment_method || 'Cash on Delivery'
       };
       const res = await axios.post('/api/customer/cart/checkout', payload, { headers });
       setCheckoutResult(res.data);
@@ -899,109 +1231,133 @@ export default function CustomerPortal({
   const genderTabs = ['All', 'Men', 'Women', 'Unisex'];
 
   return (
-    <div style={{ minHeight: '100vh', backgroundColor: '#f8fafc', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+    <div style={{ minHeight: '100vh', backgroundColor: '#f8fafc', fontFamily: 'Inter, system-ui, -apple-system, sans-serif' }}>
       
-      {/* HERO SECTION WITH FACIAL ANALYSIS CTA */}
+      {/* CLEAN WELCOMING PAGE HEADER WITH FACE FIT ASSISTANT */}
       <section style={{
-        background: 'linear-gradient(135deg, #0f172a, #1e293b)',
-        color: '#ffffff',
-        padding: '2.5rem 2rem 2rem 2rem',
-        borderBottom: '1px solid #334155'
+        background: '#ffffff',
+        borderBottom: '1px solid #e2e8f0',
+        padding: '1.75rem 1.5rem'
       }}>
-        <div style={{ maxWidth: '1200px', margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '2rem' }}>
-          <div>
+        <div style={{ maxWidth: '1240px', margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1.5rem' }}>
+          <div style={{ flex: '1 1 520px' }}>
             <div style={{
               display: 'inline-flex',
               alignItems: 'center',
               gap: '6px',
-              padding: '0.35rem 0.85rem',
-              borderRadius: '20px',
-              backgroundColor: 'rgba(13, 118, 101, 0.3)',
-              color: '#34d399',
-              fontSize: '0.78rem',
-              fontWeight: 800,
-              textTransform: 'uppercase',
-              letterSpacing: '0.05em',
-              marginBottom: '0.85rem'
+              padding: '0.3rem 0.75rem',
+              borderRadius: '999px',
+              backgroundColor: '#eff6ff',
+              border: '1px solid #bfdbfe',
+              color: '#1e3a8a',
+              fontSize: '0.75rem',
+              fontWeight: 700,
+              marginBottom: '0.65rem'
             }}>
-              <Sparkles size={14} />
-              Connected Optical Boutique & Home Testing
+              <Sparkles size={13} color="#2563eb" />
+              <span>Optical Boutique &amp; Doorstep Eye Care</span>
             </div>
-            <h1 style={{ fontSize: '2.3rem', fontWeight: 900, margin: '0 0 0.5rem 0', letterSpacing: '-0.02em', lineHeight: 1.15 }}>
-              Shop Frames & Schedule Doorstep Care.
+            <h1 style={{ fontSize: '1.85rem', fontWeight: 800, color: '#0f2a56', margin: '0 0 0.4rem 0', letterSpacing: '-0.025em', lineHeight: 1.2 }}>
+              Find Your Perfect Frames &amp; Book Home Care
             </h1>
-            <p style={{ fontSize: '0.98rem', color: '#94a3b8', margin: 0, maxWidth: '620px', lineHeight: 1.5 }}>
-              Browse optical frames from trusted local optical shops. Book <strong>Frame Selection Home Visits</strong> (up to 10 trial frames) or <strong>Home Vision Examinations</strong> with certified optometrists.
+            <p style={{ fontSize: '0.94rem', color: '#475569', margin: '0 0 1rem 0', maxWidth: '640px', lineHeight: 1.5 }}>
+              Browse frames from local optical shops. Add frames to your cart with a quick prescription or eye-test check, or schedule an optometrist home visit (up to 10 trial frames).
             </p>
+
+            {/* Quick 3-Step Visual Guide */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              {[
+                '1. Pick frames or run Face Fit Scan',
+                '2. Upload prescription or request eye test',
+                '3. Try at home or order directly'
+              ].map((stepLabel) => (
+                <span
+                  key={stepLabel}
+                  style={{
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    color: '#1e3a8a',
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    padding: '4px 10px',
+                    borderRadius: '8px'
+                  }}
+                >
+                  {stepLabel}
+                </span>
+              ))}
+            </div>
           </div>
 
-          {/* Facial Scan Prompt Card */}
+          {/* Facial Scan Prompt Card (Soft Blue & Navy) */}
           <div style={{
-            background: 'rgba(255, 255, 255, 0.08)',
-            backdropFilter: 'blur(8px)',
-            border: '1px solid rgba(255, 255, 255, 0.15)',
+            background: '#eff6ff',
+            border: '1.5px solid #bfdbfe',
             borderRadius: '16px',
-            padding: '1.25rem 1.5rem',
-            maxWidth: '360px',
+            padding: '1.15rem 1.35rem',
+            maxWidth: '350px',
             width: '100%'
           }}>
             {detectedFaceData ? (
               <div>
-                <div style={{ fontSize: '0.75rem', color: '#38bdf8', fontWeight: 700, textTransform: 'uppercase' }}>
-                  ✓ Fitting Assistant Active
+                <div style={{ fontSize: '0.72rem', color: '#2563eb', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  ✓ Fit Scan Active
                 </div>
-                <div style={{ fontSize: '1.15rem', fontWeight: 800, margin: '4px 0', textTransform: 'capitalize' }}>
+                <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0f2a56', margin: '4px 0', textTransform: 'capitalize' }}>
                   {detectedFaceData.face_shape} Face Detected
                 </div>
-                <div style={{ fontSize: '0.78rem', color: '#cbd5e1', marginBottom: '0.85rem' }}>
-                  IPD: <strong>{detectedFaceData.ipd_mm} mm</strong> • Facial measurements assist physical frame fit only.
+                <div style={{ fontSize: '0.78rem', color: '#334155', marginBottom: '0.85rem' }}>
+                  IPD: <strong>{detectedFaceData.ipd_mm} mm</strong> • Ready for tailored frame fit.
                 </div>
                 <button
+                  type="button"
                   onClick={onOpenScan}
                   style={{
                     width: '100%',
                     padding: '0.6rem',
-                    background: '#0d7665',
+                    background: '#0f2a56',
                     color: '#ffffff',
                     border: 'none',
-                    borderRadius: '8px',
+                    borderRadius: '10px',
                     fontWeight: 700,
-                    fontSize: '0.82rem',
+                    fontSize: '0.84rem',
                     cursor: 'pointer'
                   }}
                 >
-                  ↺ Retake Biometric Fit Scan
+                  Retake Face Fit Scan
                 </button>
               </div>
             ) : (
               <div>
-                <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#ffffff', marginBottom: '0.25rem' }}>
-                  Assisted Frame Fitting
+                <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#0f2a56', marginBottom: '0.25rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Eye size={17} color="#2563eb" />
+                  <span>Not Sure Which Frame Fits?</span>
                 </div>
-                <p style={{ fontSize: '0.78rem', color: '#94a3b8', lineHeight: 1.4, margin: '0 0 0.85rem 0' }}>
-                  Guided scan measures your Pupillary Distance (IPD) to help select perfectly proportional spectacle frames.
+                <p style={{ fontSize: '0.78rem', color: '#334155', lineHeight: 1.45, margin: '0 0 0.85rem 0' }}>
+                  Run a quick camera scan to detect your face shape and Pupillary Distance (IPD) for personalized frame matches.
                 </p>
                 <button
+                  type="button"
                   onClick={onOpenScan}
                   style={{
                     width: '100%',
                     padding: '0.65rem',
-                    background: 'linear-gradient(135deg, #0d7665, #0f766e)',
+                    background: '#0f2a56',
                     color: '#ffffff',
                     border: 'none',
-                    borderRadius: '8px',
-                    fontWeight: 800,
+                    borderRadius: '10px',
+                    fontWeight: 700,
                     fontSize: '0.85rem',
                     cursor: 'pointer',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     gap: '8px',
-                    boxShadow: '0 4px 12px rgba(13, 118, 101, 0.3)'
+                    boxShadow: '0 2px 8px rgba(15, 42, 86, 0.2)'
                   }}
                 >
                   <Eye size={16} />
-                  <span>Start Fit Scan</span>
+                  <span>Start Face Fit Scan</span>
                 </button>
               </div>
             )}
@@ -1009,30 +1365,243 @@ export default function CustomerPortal({
         </div>
       </section>
 
-      {/* FILTER & TOP ACTION BAR */}
+      {/* ACCOUNT UTILITIES & CATALOG FILTER BAR */}
       <div style={{
         backgroundColor: '#ffffff',
         borderBottom: '1px solid #e2e8f0',
-        position: 'sticky',
-        top: 0,
-        zIndex: 50,
-        boxShadow: '0 2px 4px rgba(0,0,0,0.02)'
+        boxShadow: '0 1px 3px rgba(15, 23, 42, 0.03)'
       }}>
-        <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '0.85rem 2rem' }}>
+        <div style={{ maxWidth: '1240px', margin: '0 auto', padding: '0.9rem 1.5rem' }}>
           
+          {/* Row 1: Customer Quick Actions (Cart, Orders, Receipts, Doorstep Services, Notifications, Profile) */}
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px',
+            paddingBottom: '0.85rem',
+            marginBottom: '0.85rem',
+            borderBottom: '1px solid #f1f5f9'
+          }}>
+            <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              Your Account &amp; Actions
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {/* Cart Button */}
+              <button
+                type="button"
+                onClick={handleOpenCartDrawer}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: '#0f2a56',
+                  color: '#ffffff',
+                  border: 'none',
+                  padding: '0.5rem 0.95rem',
+                  borderRadius: '10px',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  boxShadow: '0 2px 6px rgba(15, 42, 86, 0.18)'
+                }}
+                title="View Shopping Cart & Select Trial Frames"
+              >
+                <ShoppingCart size={15} />
+                <span>Cart</span>
+                <span style={{
+                  backgroundColor: '#dbeafe',
+                  color: '#0f2a56',
+                  borderRadius: '999px',
+                  padding: '1px 7px',
+                  fontSize: '0.72rem',
+                  fontWeight: 800
+                }}>
+                  {cartItems.length}
+                </span>
+              </button>
+
+              {/* Orders & Delivery Tracking Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  fetchCustomerOrders();
+                  setShowOrdersModal(true);
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: '#ffffff',
+                  color: '#0f2a56',
+                  border: '1px solid #cbd5e1',
+                  padding: '0.5rem 0.85rem',
+                  borderRadius: '10px',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+                title="View My Orders & Track Delivery Status"
+              >
+                <Package size={15} color="#2563eb" />
+                <span>Orders</span>
+                {orders.length > 0 && (
+                  <span style={{
+                    backgroundColor: '#eff6ff',
+                    color: '#1e3a8a',
+                    border: '1px solid #bfdbfe',
+                    borderRadius: '999px',
+                    padding: '1px 6px',
+                    fontSize: '0.70rem',
+                    fontWeight: 800
+                  }}>
+                    {orders.length}
+                  </span>
+                )}
+              </button>
+
+              {/* Receipts Center Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  fetchCustomerReceipts();
+                  setShowReceiptsModal(true);
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: '#ffffff',
+                  color: '#0f2a56',
+                  border: '1px solid #cbd5e1',
+                  padding: '0.5rem 0.85rem',
+                  borderRadius: '10px',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+                title="View Appointment Confirmation & Payment Receipts"
+              >
+                <FileText size={15} color="#2563eb" />
+                <span>Receipts</span>
+                {(appointmentReceipts.length + paymentReceipts.length) > 0 && (
+                  <span style={{
+                    backgroundColor: '#eff6ff',
+                    color: '#1e3a8a',
+                    border: '1px solid #bfdbfe',
+                    borderRadius: '999px',
+                    padding: '1px 6px',
+                    fontSize: '0.70rem',
+                    fontWeight: 800
+                  }}>
+                    {appointmentReceipts.length + paymentReceipts.length}
+                  </span>
+                )}
+              </button>
+
+              {/* Doorstep Home Services Button */}
+              <button
+                type="button"
+                onClick={() => setShowHomeServicesModal(true)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: '#eff6ff',
+                  color: '#0f2a56',
+                  border: '1px solid #bfdbfe',
+                  padding: '0.5rem 0.9rem',
+                  borderRadius: '10px',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+              >
+                <Home size={15} color="#2563eb" />
+                <span>Doorstep Services</span>
+              </button>
+
+              {/* Notifications Bell */}
+              <button
+                type="button"
+                onClick={() => setShowNotificationsModal(true)}
+                style={{
+                  position: 'relative',
+                  background: '#ffffff',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '10px',
+                  padding: '0.5rem 0.65rem',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}
+                title="Notifications & Updates"
+              >
+                <Bell size={16} color="#0f2a56" />
+                {unreadNotifsCount > 0 && (
+                  <span style={{
+                    position: 'absolute',
+                    top: '-5px',
+                    right: '-5px',
+                    backgroundColor: '#dc2626',
+                    color: '#ffffff',
+                    fontSize: '0.65rem',
+                    fontWeight: 800,
+                    borderRadius: '50%',
+                    width: '17px',
+                    height: '17px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center'
+                  }}>
+                    {unreadNotifsCount}
+                  </span>
+                )}
+              </button>
+
+              {/* Customer Profile Button */}
+              <button
+                type="button"
+                onClick={() => setShowProfileModal(true)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: '#f8fafc',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '10px',
+                  padding: '0.5rem 0.85rem',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  color: '#0f2a56',
+                  cursor: 'pointer'
+                }}
+                title="Manage Profile and Residential Address"
+              >
+                <User size={15} color="#2563eb" />
+                <span style={{ maxWidth: '90px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {customerUser?.name?.split(' ')[0] || 'Profile'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: Search, Store Filter & Gender Category */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.85rem', marginBottom: '0.75rem' }}>
-            
             {/* Gender Category Tabs */}
-            <div style={{ display: 'flex', gap: '4px', background: '#f1f5f9', padding: '4px', borderRadius: '8px' }}>
+            <div style={{ display: 'flex', gap: '4px', background: '#f1f5f9', padding: '4px', borderRadius: '10px' }}>
               {genderTabs.map((g) => (
                 <button
                   key={g}
+                  type="button"
                   onClick={() => setGenderCategory(g)}
                   style={{
-                    padding: '0.45rem 0.85rem',
-                    borderRadius: '6px',
+                    padding: '0.45rem 0.9rem',
+                    borderRadius: '8px',
                     border: 'none',
-                    background: genderCategory === g ? '#0f172a' : 'transparent',
+                    background: genderCategory === g ? '#0f2a56' : 'transparent',
                     color: genderCategory === g ? '#ffffff' : '#475569',
                     fontWeight: 700,
                     fontSize: '0.82rem',
@@ -1046,15 +1615,15 @@ export default function CustomerPortal({
             </div>
 
             {/* Optical Shop Filter & Search Bar */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: '1 1 auto', justifyContent: 'flex-end' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Store size={16} color="#0d7665" />
+                <Store size={16} color="#2563eb" />
                 <select
                   value={selectedShopId}
                   onChange={(e) => setSelectedShopId(e.target.value)}
                   style={{
                     padding: '0.5rem 0.8rem',
-                    borderRadius: '8px',
+                    borderRadius: '10px',
                     border: '1px solid #cbd5e1',
                     fontSize: '0.82rem',
                     color: '#0f172a',
@@ -1076,9 +1645,10 @@ export default function CustomerPortal({
                 alignItems: 'center',
                 gap: '6px',
                 border: '1px solid #cbd5e1',
-                borderRadius: '8px',
-                padding: '0.4rem 0.75rem',
-                background: '#ffffff'
+                borderRadius: '10px',
+                padding: '0.45rem 0.8rem',
+                background: '#f8fafc',
+                minWidth: '210px'
               }}>
                 <Search size={15} color="#64748b" />
                 <input
@@ -1087,197 +1657,32 @@ export default function CustomerPortal({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') fetchProducts(); }}
-                  style={{ border: 'none', outline: 'none', fontSize: '0.82rem', width: '160px' }}
+                  style={{ border: 'none', outline: 'none', fontSize: '0.84rem', width: '100%', background: 'transparent' }}
                 />
               </div>
-
-              {/* ACTION BUTTONS (Cart, Home Services, Notifications, Profile) */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                
-                {/* Cart Button */}
-                <button
-                  type="button"
-                  onClick={() => setShowCartDrawer(true)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    background: '#0d7665',
-                    color: '#ffffff',
-                    border: 'none',
-                    padding: '0.5rem 0.9rem',
-                    borderRadius: '8px',
-                    fontSize: '0.82rem',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    boxShadow: '0 2px 6px rgba(13, 118, 101, 0.25)'
-                  }}
-                  title="View Shopping Cart & Select Trial Frames"
-                >
-                  <ShoppingCart size={15} />
-                  <span>Cart</span>
-                  <span style={{
-                    backgroundColor: '#ffffff',
-                    color: '#0d7665',
-                    borderRadius: '999px',
-                    padding: '1px 6px',
-                    fontSize: '0.70rem',
-                    fontWeight: 800
-                  }}>
-                    {cartItems.length}
-                  </span>
-                </button>
-
-                {/* Orders & Delivery Tracking Button (Correction 1 & 8) */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    fetchCustomerOrders();
-                    setShowOrdersModal(true);
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    background: '#ffffff',
-                    color: '#0f172a',
-                    border: '1px solid #cbd5e1',
-                    padding: '0.5rem 0.85rem',
-                    borderRadius: '8px',
-                    fontSize: '0.82rem',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.05)'
-                  }}
-                  title="View My Orders & Track Delivery Status"
-                >
-                  <Package size={15} color="#0d7665" />
-                  <span>Orders</span>
-                  {orders.length > 0 && (
-                    <span style={{
-                      backgroundColor: '#0d7665',
-                      color: '#ffffff',
-                      borderRadius: '999px',
-                      padding: '1px 6px',
-                      fontSize: '0.70rem',
-                      fontWeight: 800
-                    }}>
-                      {orders.length}
-                    </span>
-                  )}
-                </button>
-
-                {/* Doorstep Home Services Button */}
-                <button
-                  type="button"
-                  onClick={() => setShowHomeServicesModal(true)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    background: 'linear-gradient(135deg, #0284c7 0%, #0d9488 100%)',
-                    color: '#ffffff',
-                    border: 'none',
-                    padding: '0.5rem 0.9rem',
-                    borderRadius: '8px',
-                    fontSize: '0.82rem',
-                    fontWeight: 700,
-                    cursor: 'pointer'
-                  }}
-                >
-                  <Home size={15} />
-                  <span>Doorstep Services</span>
-                </button>
-
-                {/* Notifications Bell */}
-                <button
-                  type="button"
-                  onClick={() => setShowNotificationsModal(true)}
-                  style={{
-                    position: 'relative',
-                    background: '#ffffff',
-                    border: '1px solid #cbd5e1',
-                    borderRadius: '8px',
-                    padding: '0.5rem',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center'
-                  }}
-                  title="Notifications & Updates"
-                >
-                  <Bell size={16} color="#334155" />
-                  {unreadNotifsCount > 0 && (
-                    <span style={{
-                      position: 'absolute',
-                      top: '-4px',
-                      right: '-4px',
-                      backgroundColor: '#dc2626',
-                      color: '#ffffff',
-                      fontSize: '0.65rem',
-                      fontWeight: 800,
-                      borderRadius: '50%',
-                      width: '16px',
-                      height: '16px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center'
-                    }}>
-                      {unreadNotifsCount}
-                    </span>
-                  )}
-                </button>
-
-                {/* Customer Profile Button */}
-                <button
-                  type="button"
-                  onClick={() => setShowProfileModal(true)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    background: '#f1f5f9',
-                    border: '1px solid #cbd5e1',
-                    borderRadius: '8px',
-                    padding: '0.5rem 0.8rem',
-                    fontSize: '0.82rem',
-                    fontWeight: 700,
-                    color: '#1e293b',
-                    cursor: 'pointer'
-                  }}
-                  title="Manage Profile and Residential Address"
-                >
-                  <User size={15} color="#0d7665" />
-                  <span style={{ maxWidth: '85px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {customerUser?.name?.split(' ')[0] || 'Profile'}
-                  </span>
-                </button>
-
-              </div>
-
             </div>
-
           </div>
 
           {/* Face Shape Filter Pills */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflowX: 'auto', paddingBottom: '2px' }}>
-            <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase', marginRight: '4px', whiteSpace: 'nowrap' }}>
-              Face Shapes:
+            <span style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase', marginRight: '4px', whiteSpace: 'nowrap' }}>
+              Shape:
             </span>
             {faceShapes.map((fs) => {
               const isSelected = faceShapeCategory === fs.id;
               return (
                 <button
                   key={fs.id}
+                  type="button"
                   onClick={() => setFaceShapeCategory(fs.id)}
                   style={{
-                    padding: '0.3rem 0.7rem',
-                    borderRadius: '20px',
-                    border: isSelected ? '1px solid #0d7665' : '1px solid #e2e8f0',
-                    background: isSelected ? '#f0fdf4' : '#ffffff',
-                    color: isSelected ? '#0d7665' : '#475569',
-                    fontSize: '0.75rem',
-                    fontWeight: isSelected ? 800 : 600,
+                    padding: '0.32rem 0.8rem',
+                    borderRadius: '999px',
+                    border: isSelected ? '1px solid #2563eb' : '1px solid #e2e8f0',
+                    background: isSelected ? '#eff6ff' : '#ffffff',
+                    color: isSelected ? '#0f2a56' : '#475569',
+                    fontSize: '0.76rem',
+                    fontWeight: isSelected ? 700 : 600,
                     cursor: 'pointer',
                     whiteSpace: 'nowrap',
                     transition: 'all 0.15s ease'
@@ -1418,7 +1823,7 @@ export default function CustomerPortal({
                     ? '#16a34a'
                     : appt.status === 'Rejected'
                       ? '#dc2626'
-                      : (appt.service_type === 'frame_trial' ? '#0d7665' : '#0284c7'),
+                      : (appt.service_type === 'frame_trial' ? '#0f2a56' : '#0284c7'),
                   color: '#ffffff',
                   display: 'flex',
                   alignItems: 'center',
@@ -1443,7 +1848,7 @@ export default function CustomerPortal({
                       padding: '2px 8px',
                       borderRadius: '6px',
                       background: appt.service_type === 'frame_trial' ? '#dcfce7' : '#e0f2fe',
-                      color: appt.service_type === 'frame_trial' ? '#0d7665' : '#0369a1'
+                      color: appt.service_type === 'frame_trial' ? '#0f2a56' : '#0369a1'
                     }}>
                       {appt.service_type === 'frame_trial' ? 'Frame Trial at Home' : appt.service_type === 'vision_test' ? 'Home Vision Test' : 'Doorstep Service'}
                     </span>
@@ -1576,6 +1981,41 @@ export default function CustomerPortal({
 
                 {['Pending', 'Confirmed', 'Rescheduled', 'Approved', 'Scheduled'].includes(appt.status) && (
                   <>
+                    {['Confirmed', 'Rescheduled', 'Completed'].includes(appt.status) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await fetchCustomerReceipts();
+                          const matched = appointmentReceipts.find(
+                            r => r.appointment_id === appt.id || r.appointment_code === appt.appointment_id
+                          );
+                          if (matched) {
+                            setViewingReceipt({ receipt: matched, type: 'appointment' });
+                          } else {
+                            setReceiptsTab('appointments');
+                            setShowReceiptsModal(true);
+                          }
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '0.45rem 0.85rem',
+                          background: '#f0fdf4',
+                          border: '1px solid #86efac',
+                          borderRadius: '8px',
+                          fontSize: '0.80rem',
+                          fontWeight: 700,
+                          color: '#15803d',
+                          cursor: 'pointer'
+                        }}
+                        title="View Official Appointment Confirmation Receipt"
+                      >
+                        <FileText size={13} />
+                        <span>Confirmation Receipt</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => {
@@ -1635,14 +2075,13 @@ export default function CustomerPortal({
                     alignItems: 'center',
                     gap: '6px',
                     padding: '0.45rem 0.95rem',
-                    background: 'linear-gradient(135deg, #0284c7 0%, #0d9488 100%)',
+                    background: '#0f2a56',
                     border: 'none',
-                    borderRadius: '8px',
+                    borderRadius: '9px',
                     fontSize: '0.80rem',
                     fontWeight: 700,
                     color: '#ffffff',
-                    cursor: 'pointer',
-                    boxShadow: '0 2px 4px rgba(2, 132, 199, 0.2)'
+                    cursor: 'pointer'
                   }}
                 >
                   <Calendar size={13} />
@@ -1654,19 +2093,19 @@ export default function CustomerPortal({
         ))}
 
         {/* SECTION HEADER: TITLE & WISHLIST SWITCHER */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.35rem', flexWrap: 'wrap', gap: '12px' }}>
           <div>
-            <h2 style={{ fontSize: '1.35rem', fontWeight: 800, color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <h2 style={{ fontSize: '1.3rem', fontWeight: 800, color: '#0f2a56', margin: 0, display: 'flex', alignItems: 'center', gap: '10px' }}>
               {showPicksView ? (
                 <>
-                  <Glasses size={24} color="#0d9488" />
+                  <Glasses size={22} color="#2563eb" />
                   <span>My Wishlist ({picks.length})</span>
                 </>
               ) : (
                 'Spectacle Frame Collection'
               )}
             </h2>
-            <div style={{ fontSize: '0.82rem', color: '#64748b', marginTop: '2px' }}>
+            <div style={{ fontSize: '0.84rem', color: '#64748b', marginTop: '3px' }}>
               {showPicksView 
                 ? `Favorite frames saved to your Wishlist • Move items to cart or select up to 10 for doorstep home visit trial` 
                 : `Showing ${filteredProducts.length} eyewear styles from registered optical boutiques`}
@@ -1681,23 +2120,23 @@ export default function CustomerPortal({
                 display: 'flex',
                 alignItems: 'center',
                 gap: '8px',
-                backgroundColor: showPicksView ? '#0d9488' : '#ffffff',
-                color: showPicksView ? '#ffffff' : '#0f766e',
-                border: '1.5px solid #0d9488',
-                padding: '0.55rem 1.1rem',
-                borderRadius: '12px',
+                backgroundColor: showPicksView ? '#0f2a56' : '#ffffff',
+                color: showPicksView ? '#ffffff' : '#0f2a56',
+                border: '1.5px solid #bfdbfe',
+                padding: '0.55rem 1.05rem',
+                borderRadius: '10px',
                 fontWeight: 700,
                 fontSize: '0.84rem',
                 cursor: 'pointer',
-                boxShadow: showPicksView ? '0 4px 12px rgba(13, 148, 136, 0.3)' : '0 2px 6px rgba(13, 148, 136, 0.12)',
+                boxShadow: '0 1px 3px rgba(15, 42, 86, 0.08)',
                 transition: 'all 0.15s ease'
               }}
             >
-              <Glasses size={16} color={showPicksView ? '#ffffff' : '#0d9488'} />
+              <Glasses size={16} color={showPicksView ? '#ffffff' : '#2563eb'} />
               <span>{showPicksView ? '← Back to Catalogue' : 'My Wishlist'}</span>
               <span style={{
-                backgroundColor: showPicksView ? '#ffffff' : '#ccfbf1',
-                color: '#0f766e',
+                backgroundColor: showPicksView ? '#2563eb' : '#eff6ff',
+                color: showPicksView ? '#ffffff' : '#0f2a56',
                 borderRadius: '999px',
                 padding: '1px 8px',
                 fontSize: '0.74rem',
@@ -1742,7 +2181,7 @@ export default function CustomerPortal({
                   type="button"
                   onClick={() => setShowPicksView(false)}
                   style={{
-                    backgroundColor: '#0d9488',
+                    backgroundColor: '#2563eb',
                     color: '#ffffff',
                     border: 'none',
                     padding: '0.7rem 1.5rem',
@@ -1849,9 +2288,9 @@ export default function CustomerPortal({
                               fontWeight: 800,
                               padding: '2px 8px',
                               borderRadius: '999px',
-                              backgroundColor: '#f0fdfa',
-                              color: '#0f766e',
-                              border: '1px solid #ccfbf1'
+                              backgroundColor: '#eff6ff',
+                              color: '#1e3a8a',
+                              border: '1px solid #dbeafe'
                             }}>
                               In Wishlist
                             </span>
@@ -1864,7 +2303,7 @@ export default function CustomerPortal({
                               onClick={() => handleMoveWishlistToCart(pick.product_id)}
                               style={{
                                 padding: '0.65rem',
-                                background: '#0d7665',
+                                background: '#0f2a56',
                                 color: '#ffffff',
                                 border: 'none',
                                 borderRadius: '8px',
@@ -1926,7 +2365,7 @@ export default function CustomerPortal({
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.85rem', flexWrap: 'wrap', gap: '8px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Sparkles size={18} color="#0d9488" />
+                    <Sparkles size={18} color="#2563eb" />
                     <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#0f172a' }}>
                       Personalized In-Stock Picks For You
                     </h3>
@@ -1964,7 +2403,7 @@ export default function CustomerPortal({
                       <div style={{ fontWeight: 800, fontSize: '0.80rem', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {s.name}
                       </div>
-                      <div style={{ fontSize: '0.70rem', color: '#0d9488', fontWeight: 700, margin: '2px 0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      <div style={{ fontSize: '0.70rem', color: '#2563eb', fontWeight: 700, margin: '2px 0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {s.match_reason}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '6px' }}>
@@ -1982,18 +2421,41 @@ export default function CustomerPortal({
                 Loading optical catalogue...
               </div>
             ) : filteredProducts.length === 0 ? (
-              <div style={{ padding: '4rem', textAlign: 'center', background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                <Glasses size={48} color="#94a3b8" style={{ marginBottom: '1rem' }} />
-                <h3 style={{ margin: '0 0 0.5rem 0', color: '#0f172a' }}>No frames matching your filters</h3>
-                <p style={{ color: '#64748b', fontSize: '0.88rem', margin: 0 }}>
-                  Try selecting "All Frames", searching for a different brand or shape, or resetting filters.
+              <div style={{ padding: '4rem 1.5rem', textAlign: 'center', background: '#ffffff', borderRadius: '16px', border: '1px solid #e2e8f0' }}>
+                <Glasses size={48} color="#94a3b8" style={{ marginBottom: '0.85rem' }} />
+                <h3 style={{ margin: '0 0 0.45rem 0', color: '#0f2a56', fontSize: '1.15rem', fontWeight: 800 }}>No frames matching your filters</h3>
+                <p style={{ color: '#64748b', fontSize: '0.88rem', margin: '0 0 1.25rem 0' }}>
+                  Try selecting &quot;All Frames&quot;, searching for another brand or shape, or clearing active filters.
                 </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedMaterial('All');
+                    setSelectedPriceRange('All');
+                    setGenderCategory('All');
+                    setFaceShapeCategory('All');
+                    setSelectedShopId('');
+                    setSearchQuery('');
+                  }}
+                  style={{
+                    padding: '0.6rem 1.25rem',
+                    borderRadius: '10px',
+                    border: 'none',
+                    background: '#0f2a56',
+                    color: '#ffffff',
+                    fontSize: '0.85rem',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Reset All Filters
+                </button>
               </div>
             ) : (
               <div style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
-                gap: '1.5rem'
+                gridTemplateColumns: 'repeat(auto-fill, minmax(275px, 1fr))',
+                gap: '1.35rem'
               }}>
                 {filteredProducts.map((p) => {
                   const isLiked = picks.some(pick => String(pick.product_id) === String(p.id));
@@ -2003,9 +2465,9 @@ export default function CustomerPortal({
                       style={{
                         background: '#ffffff',
                         borderRadius: '16px',
-                        border: isLiked ? '1.5px solid #0d9488' : '1px solid #e2e8f0',
+                        border: isLiked ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
                         overflow: 'hidden',
-                        boxShadow: isLiked ? '0 4px 12px rgba(13, 148, 136, 0.1)' : '0 4px 6px -1px rgba(0, 0, 0, 0.05)',
+                        boxShadow: isLiked ? '0 4px 14px rgba(37, 99, 235, 0.12)' : '0 2px 6px rgba(15, 23, 42, 0.04)',
                         display: 'flex',
                         flexDirection: 'column',
                         transition: 'transform 0.15s ease, box-shadow 0.15s ease'
@@ -2019,18 +2481,20 @@ export default function CustomerPortal({
                         alignItems: 'center',
                         justifyContent: 'center',
                         minHeight: '170px',
-                        position: 'relative'
+                        position: 'relative',
+                        borderBottom: '1px solid #f1f5f9'
                       }}>
                         <span style={{
                           position: 'absolute',
                           top: '12px',
                           left: '12px',
                           fontSize: '0.70rem',
-                          fontWeight: 800,
-                          padding: '2px 8px',
-                          borderRadius: '10px',
-                          background: '#e0f2fe',
-                          color: '#0369a1',
+                          fontWeight: 700,
+                          padding: '3px 9px',
+                          borderRadius: '999px',
+                          background: '#eff6ff',
+                          border: '1px solid #bfdbfe',
+                          color: '#0f2a56',
                           textTransform: 'uppercase'
                         }}>
                           {p.shape}
@@ -2051,20 +2515,20 @@ export default function CustomerPortal({
                             width: '36px',
                             height: '36px',
                             borderRadius: '50%',
-                            backgroundColor: isLiked ? '#f0fdfa' : '#ffffff',
-                            border: isLiked ? '1.5px solid #0d9488' : '1px solid #cbd5e1',
+                            backgroundColor: isLiked ? '#eff6ff' : '#ffffff',
+                            border: isLiked ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
                             cursor: 'pointer',
-                            boxShadow: '0 2px 6px rgba(0,0,0,0.06)',
+                            boxShadow: '0 2px 6px rgba(15, 23, 42, 0.06)',
                             transition: 'all 0.15s ease',
                             zIndex: 2
                           }}
                         >
                           <Glasses 
                             size={18} 
-                            color={isLiked ? '#0d9488' : '#94a3b8'} 
+                            color={isLiked ? '#2563eb' : '#94a3b8'} 
                           />
                         </button>
 
@@ -2077,18 +2541,18 @@ export default function CustomerPortal({
                       </div>
 
                       {/* Details Body */}
-                      <div style={{ padding: '1.25rem', flex: 1, display: 'flex', flexDirection: 'column' }}>
+                      <div style={{ padding: '1.15rem 1.25rem', flex: 1, display: 'flex', flexDirection: 'column' }}>
                         
                         {/* Brand & Frame Name */}
-                        <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>
+                        <div style={{ fontSize: '0.74rem', color: '#2563eb', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.03em' }}>
                           {p.brand}
                         </div>
-                        <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a', margin: '2px 0 0.4rem 0' }}>
+                        <h3 style={{ fontSize: '1.04rem', fontWeight: 800, color: '#0f2a56', margin: '3px 0 0.45rem 0' }}>
                           {p.name}
                         </h3>
 
-                        {/* Material, Color & Dimension Specs (Part 1 - Requirement 2) */}
-                        <div style={{ display: 'flex', gap: '6px', fontSize: '0.75rem', color: '#475569', marginBottom: '0.65rem', flexWrap: 'wrap' }}>
+                        {/* Material, Color & Dimension Specs */}
+                        <div style={{ display: 'flex', gap: '6px', fontSize: '0.75rem', color: '#475569', marginBottom: '0.55rem', flexWrap: 'wrap' }}>
                           <span>Material: <strong>{p.material}</strong></span>
                           <span>•</span>
                           <span>Color: <strong>{p.color}</strong></span>
@@ -2099,14 +2563,15 @@ export default function CustomerPortal({
                         {/* Boxing Physical Dimensions */}
                         {(p.lens_width_mm || p.bridge_width_mm || p.temple_length_mm) && (
                           <div style={{ fontSize: '0.72rem', color: '#64748b', marginBottom: '0.65rem' }}>
-                            Dims: Lens <strong>{p.lens_width_mm || 50}mm</strong> | Bridge <strong>{p.bridge_width_mm || 18}mm</strong> | Temple <strong>{p.temple_length_mm || 140}mm</strong>
+                            Lens <strong>{p.lens_width_mm || 50}mm</strong> • Bridge <strong>{p.bridge_width_mm || 18}mm</strong> • Temple <strong>{p.temple_length_mm || 140}mm</strong>
                           </div>
                         )}
 
-                        {/* Optical Shop Supplier Badge (Part 1 - Requirement 2) */}
+                        {/* Optical Shop Supplier Badge */}
                         {p.shop && (
                           <div style={{
-                            background: '#f1f5f9',
+                            background: '#eff6ff',
+                            border: '1px solid #dbeafe',
                             borderRadius: '8px',
                             padding: '0.45rem 0.65rem',
                             display: 'flex',
@@ -2114,46 +2579,46 @@ export default function CustomerPortal({
                             gap: '6px',
                             marginBottom: '0.85rem',
                             fontSize: '0.75rem',
-                            color: '#0d7665',
+                            color: '#1e3a8a',
                             fontWeight: 700
                           }}>
-                            <Store size={14} />
+                            <Store size={14} color="#2563eb" />
                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              Supplied by: {p.shop.shop_name}
+                              {p.shop.shop_name}
                             </span>
                           </div>
                         )}
 
                         {/* Price & In-Stock Availability */}
                         <div style={{ marginTop: 'auto', display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: '0.85rem' }}>
-                          <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#0f172a' }}>
+                          <div style={{ fontSize: '1.4rem', fontWeight: 900, color: '#0f2a56' }}>
                             ₹{p.price}
                           </div>
                           <span style={{
                             fontSize: '0.72rem',
-                            fontWeight: 800,
-                            padding: '2px 7px',
-                            borderRadius: '4px',
-                            background: (p.stock_quantity || 0) > 0 ? '#dcfce7' : '#fee2e2',
-                            color: (p.stock_quantity || 0) > 0 ? '#15803d' : '#b91c1c'
+                            fontWeight: 700,
+                            padding: '3px 8px',
+                            borderRadius: '999px',
+                            background: (p.stock_quantity || 0) > 0 ? '#ecfdf5' : '#fef2f2',
+                            color: (p.stock_quantity || 0) > 0 ? '#059669' : '#dc2626'
                           }}>
                             {(p.stock_quantity || 0) > 0 ? `In Stock (${p.stock_quantity})` : 'Out of Stock'}
                           </span>
                         </div>
 
                         {/* Action Buttons: 1. Add to Cart | 2. Try On | 3. Details */}
-                        <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: '6px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1.25fr 1fr 0.9fr', gap: '6px' }}>
                           <button
                             type="button"
                             disabled={(p.stock_quantity || 0) <= 0}
-                            onClick={() => handleAddToCart(p)}
+                            onClick={() => handleTriggerAiAssistantForAddToCart(p)}
                             style={{
-                              padding: '0.6rem 0.4rem',
-                              background: (p.stock_quantity || 0) > 0 ? '#0d7665' : '#94a3b8',
+                              padding: '0.62rem 0.4rem',
+                              background: (p.stock_quantity || 0) > 0 ? '#0f2a56' : '#94a3b8',
                               color: '#ffffff',
                               border: 'none',
-                              borderRadius: '8px',
-                              fontWeight: 800,
+                              borderRadius: '9px',
+                              fontWeight: 700,
                               fontSize: '0.78rem',
                               cursor: (p.stock_quantity || 0) > 0 ? 'pointer' : 'not-allowed',
                               display: 'flex',
@@ -2170,11 +2635,11 @@ export default function CustomerPortal({
                             type="button"
                             onClick={() => onOpenTryOn(p)}
                             style={{
-                              padding: '0.6rem 0.4rem',
-                              background: '#1e293b',
-                              color: '#ffffff',
-                              border: 'none',
-                              borderRadius: '8px',
+                              padding: '0.62rem 0.4rem',
+                              background: '#eff6ff',
+                              color: '#0f2a56',
+                              border: '1px solid #bfdbfe',
+                              borderRadius: '9px',
                               fontWeight: 700,
                               fontSize: '0.78rem',
                               cursor: 'pointer',
@@ -2184,7 +2649,7 @@ export default function CustomerPortal({
                               gap: '4px'
                             }}
                           >
-                            <Eye size={13} />
+                            <Eye size={13} color="#2563eb" />
                             <span>Try On</span>
                           </button>
 
@@ -2192,11 +2657,11 @@ export default function CustomerPortal({
                             type="button"
                             onClick={() => setSelectedProductForDetail(p)}
                             style={{
-                              padding: '0.6rem 0.4rem',
+                              padding: '0.62rem 0.4rem',
                               background: '#ffffff',
-                              color: '#0f172a',
+                              color: '#334155',
                               border: '1px solid #cbd5e1',
-                              borderRadius: '8px',
+                              borderRadius: '9px',
                               fontWeight: 700,
                               fontSize: '0.78rem',
                               cursor: 'pointer',
@@ -2222,26 +2687,32 @@ export default function CustomerPortal({
 
       </div>
 
-      {/* ----------------- SHOPPING CART DRAWER (Part 1 - Requirement 3) ----------------- */}
+      {/* ----------------- SHOPPING CART DRAWER (EyeReach Redesign) ----------------- */}
       {showCartDrawer && (
-        <div style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(15, 23, 42, 0.65)',
-          backdropFilter: 'blur(4px)',
-          zIndex: 999,
-          display: 'flex',
-          justifyContent: 'flex-end'
-        }}>
-          <div style={{
-            width: '100%',
-            maxWidth: '460px',
-            backgroundColor: '#ffffff',
-            height: '100%',
+        <div
+          onClick={() => setShowCartDrawer(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            backdropFilter: 'blur(4px)',
+            zIndex: 999,
             display: 'flex',
-            flexDirection: 'column',
-            boxShadow: '-10px 0 30px rgba(0,0,0,0.2)'
-          }}>
+            justifyContent: 'flex-end'
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '640px',
+              backgroundColor: '#ffffff',
+              height: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              boxShadow: '-10px 0 30px rgba(0,0,0,0.2)'
+            }}
+          >
             {/* Drawer Header */}
             <div style={{
               padding: '1.25rem 1.5rem',
@@ -2249,27 +2720,27 @@ export default function CustomerPortal({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              background: '#0f172a',
+              background: '#0f2a56',
               color: '#ffffff'
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <ShoppingCart size={20} color="#34d399" />
-                <span style={{ fontWeight: 800, fontSize: '1.1rem' }}>Your Shopping Cart</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <ShoppingCart size={20} color="#93c5fd" />
+                <span style={{ fontWeight: 800, fontSize: '1.15rem' }}>Your Shopping Cart</span>
                 <span style={{
-                  backgroundColor: '#34d399',
-                  color: '#0f172a',
-                  padding: '1px 8px',
+                  backgroundColor: '#2563eb',
+                  color: '#ffffff',
+                  padding: '2px 9px',
                   borderRadius: '999px',
-                  fontSize: '0.72rem',
+                  fontSize: '0.74rem',
                   fontWeight: 800
                 }}>
-                  {cartItems.length} items
+                  {cartItems.length} frames
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowCartDrawer(false)}
-                style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer' }}
+                style={{ background: 'rgba(255,255,255,0.12)', border: 'none', borderRadius: '8px', padding: '5px', color: '#e2e8f0', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
               >
                 <X size={20} />
               </button>
@@ -2278,124 +2749,411 @@ export default function CustomerPortal({
             {/* Trial Notice & Indicator */}
             <div style={{
               padding: '0.75rem 1.25rem',
-              background: '#f0fdf4',
-              borderBottom: '1px solid #bbf7d0',
-              fontSize: '0.80rem',
-              color: '#15803d',
+              background: '#eff6ff',
+              borderBottom: '1px solid #bfdbfe',
+              fontSize: '0.82rem',
+              color: '#1e3a8a',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between'
             }}>
               <span>Selected for Home Trial: <strong>{trialCount} / 10 frames max</strong></span>
-              {trialCount > 0 && <span style={{ fontWeight: 700 }}>✓ Ready for visit</span>}
+              {trialCount > 0 && <span style={{ fontWeight: 700, color: '#059669' }}>✓ Doorstep Trial Ready</span>}
             </div>
 
             {/* Cart Items List */}
-            <div style={{ flex: 1, overflowY: 'auto', padding: '1rem' }}>
+            <div style={{ flex: 1, overflowY: 'auto', padding: '1.25rem' }}>
               {cartItems.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '4rem 1rem', color: '#64748b' }}>
-                  <ShoppingCart size={44} color="#cbd5e1" style={{ marginBottom: '1rem' }} />
-                  <div style={{ fontWeight: 700, fontSize: '1rem', color: '#0f172a' }}>Your cart is empty</div>
-                  <p style={{ fontSize: '0.82rem', margin: '6px 0 1.2rem 0' }}>
-                    Browse frames and add your favorites to order or select up to 10 for doorstep trial.
+                  <ShoppingCart size={48} color="#cbd5e1" style={{ marginBottom: '1rem' }} />
+                  <div style={{ fontWeight: 800, fontSize: '1.1rem', color: '#0f2a56' }}>Your cart is empty</div>
+                  <p style={{ fontSize: '0.85rem', margin: '8px 0 1.5rem 0' }}>
+                    Select any eyewear frame, answer its quick requirement questions, and submit to add it to your cart.
                   </p>
                   <button
                     type="button"
                     onClick={() => setShowCartDrawer(false)}
                     style={{
-                      padding: '0.55rem 1.2rem',
-                      background: '#0d7665',
+                      padding: '0.65rem 1.4rem',
+                      background: '#0f2a56',
                       color: '#ffffff',
                       border: 'none',
-                      borderRadius: '8px',
+                      borderRadius: '10px',
                       fontWeight: 700,
                       cursor: 'pointer'
                     }}
                   >
-                    Explore Eyewear
+                    Explore Eyewear Catalogue
                   </button>
                 </div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  {cartItems.map((item) => (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  {cartItems.map((item) => {
+                    const sharedGroupItems = item.requirement_id ? cartItems.filter(ci => ci.requirement_id === item.requirement_id) : [];
+                    const isSharedGroup = sharedGroupItems.length > 1;
+                    const isFirstInSharedGroup = isSharedGroup && cartItems.findIndex(ci => ci.requirement_id === item.requirement_id) === cartItems.indexOf(item);
+                    const isDirectPurchaseNoTest = item.requirement && item.requirement.is_vision_test_requested === false && item.requirement.existing_prescription_status === 'no_test_needed' && !item.requirement.prescription_file_url && !item.requirement.customer_notes;
+
+                    return (
                     <div
                       key={item.id}
                       style={{
-                        display: 'flex',
-                        gap: '12px',
-                        padding: '10px',
+                        padding: '14px',
                         border: '1px solid #e2e8f0',
-                        borderRadius: '12px',
-                        background: '#ffffff'
+                        borderRadius: '14px',
+                        background: '#ffffff',
+                        boxShadow: '0 2px 5px rgba(0,0,0,0.03)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px'
                       }}
                     >
-                      <img
-                        src={item.front_image}
-                        alt={item.name}
-                        style={{ width: '80px', height: '60px', objectFit: 'contain', background: '#f8fafc', borderRadius: '8px', padding: '4px' }}
-                        onError={(e) => { e.target.src = '/frames/frame_001.svg'; }}
-                      />
+                      {/* Top Row: Image, Brand, Name, Price, Quantity, Remove */}
+                      <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+                        <img
+                          src={item.front_image}
+                          alt={item.name}
+                          style={{
+                            width: '90px',
+                            height: '65px',
+                            objectFit: 'contain',
+                            background: '#f8fafc',
+                            borderRadius: '10px',
+                            border: '1px solid #e2e8f0',
+                            padding: '4px',
+                            flexShrink: 0
+                          }}
+                          onError={(e) => { e.target.src = '/frames/frame_001.svg'; }}
+                        />
 
-                      <div style={{ flex: 1 }}>
-                        <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>
-                          {item.brand}
-                        </div>
-                        <div style={{ fontSize: '0.90rem', fontWeight: 800, color: '#0f172a' }}>
-                          {item.name}
-                        </div>
-                        <div style={{ fontSize: '0.74rem', color: '#0d7665', fontWeight: 700, marginTop: '2px' }}>
-                          Supplier: {item.shop?.shop_name}
-                        </div>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                            <div>
+                              <div style={{ fontSize: '0.72rem', color: '#2563eb', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                                {item.brand} • {item.product_code}
+                              </div>
+                              <div style={{ fontSize: '0.98rem', fontWeight: 800, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {item.name}
+                              </div>
+                              <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '1px' }}>
+                                Optical Store: <strong>{item.shop?.shop_name}</strong>
+                              </div>
+                            </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '6px' }}>
-                          <span style={{ fontWeight: 800, fontSize: '0.95rem', color: '#0f172a' }}>
-                            ₹{item.price}
-                          </span>
-
-                          {/* Quantity control */}
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: '#f1f5f9', borderRadius: '6px', padding: '2px 6px' }}>
                             <button
                               type="button"
-                              onClick={() => handleUpdateCartQuantity(item.id, Math.max(1, item.quantity - 1))}
-                              style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px' }}
+                              onClick={() => handleRemoveFromCart(item.id)}
+                              style={{
+                                background: '#fef2f2',
+                                border: '1px solid #fee2e2',
+                                color: '#ef4444',
+                                borderRadius: '6px',
+                                padding: '4px 6px',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                fontSize: '0.72rem',
+                                fontWeight: 700
+                              }}
+                              title="Remove Frame from Cart"
                             >
-                              <Minus size={12} />
-                            </button>
-                            <span style={{ fontSize: '0.80rem', fontWeight: 800 }}>{item.quantity}</span>
-                            <button
-                              type="button"
-                              onClick={() => handleUpdateCartQuantity(item.id, item.quantity + 1)}
-                              style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px' }}
-                            >
-                              <Plus size={12} />
+                              <Trash2 size={13} />
+                              <span>Remove</span>
                             </button>
                           </div>
-                        </div>
 
-                        {/* Home Trial Selection Checkbox */}
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '8px', paddingTop: '6px', borderTop: '1px dashed #e2e8f0' }}>
-                          <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', fontWeight: 700, color: '#334155', cursor: 'pointer' }}>
-                            <input
-                              type="checkbox"
-                              checked={item.selected_for_trial}
-                              onChange={() => handleToggleCartTrial(item.id, item.selected_for_trial)}
-                              style={{ accentColor: '#0d7665', cursor: 'pointer' }}
-                            />
-                            <span>Include in Home Trial ({trialCount}/10)</span>
-                          </label>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '8px' }}>
+                            <div>
+                              <span style={{ fontWeight: 900, fontSize: '1.05rem', color: '#0f172a' }}>
+                                ₹{item.price}
+                              </span>
+                              {item.quantity > 1 && (
+                                <span style={{ fontSize: '0.78rem', color: '#64748b', marginLeft: '6px' }}>
+                                  (Line Total: ₹{item.line_total})
+                                </span>
+                              )}
+                            </div>
 
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveFromCart(item.id)}
-                            style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '2px' }}
-                            title="Remove from Cart"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                            {/* Quantity control */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: '#f1f5f9', borderRadius: '8px', padding: '3px 8px' }}>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateCartQuantity(item.id, Math.max(1, item.quantity - 1))}
+                                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px', color: '#475569' }}
+                                title="Decrease quantity"
+                              >
+                                <Minus size={13} />
+                              </button>
+                              <span style={{ fontSize: '0.84rem', fontWeight: 800, minWidth: '18px', textAlign: 'center' }}>{item.quantity}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateCartQuantity(item.id, item.quantity + 1)}
+                                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px', color: '#475569' }}
+                                title="Increase quantity"
+                              >
+                                <Plus size={13} />
+                              </button>
+                            </div>
+                          </div>
                         </div>
                       </div>
+
+                      {/* Product Specifications Grid */}
+                      <div style={{
+                        background: '#f8fafc',
+                        border: '1px solid #e2e8f0',
+                        borderRadius: '8px',
+                        padding: '8px 12px',
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(3, 1fr)',
+                        gap: '6px',
+                        fontSize: '0.74rem'
+                      }}>
+                        <div><span style={{ color: '#64748b' }}>Shape:</span> <strong style={{ color: '#1e293b' }}>{item.shape || 'Standard'}</strong></div>
+                        <div><span style={{ color: '#64748b' }}>Colour:</span> <strong style={{ color: '#1e293b' }}>{item.color || 'Standard'}</strong></div>
+                        <div><span style={{ color: '#64748b' }}>Material:</span> <strong style={{ color: '#1e293b' }}>{item.material || 'Acetate'}</strong></div>
+                        <div><span style={{ color: '#64748b' }}>Dimensions:</span> <strong style={{ color: '#1e293b' }}>{item.dimensions || item.size || '50-18-140 mm'}</strong></div>
+                        <div><span style={{ color: '#64748b' }}>Frame Type:</span> <strong style={{ color: '#1e293b' }}>{item.frame_type || 'Full Rim'}</strong></div>
+                        <div><span style={{ color: '#64748b' }}>Category:</span> <strong style={{ color: '#1e293b' }}>{item.gender_category || 'Unisex'}</strong></div>
+                      </div>
+
+                      {/* Customer Requirements & Answers Card */}
+                      {isDirectPurchaseNoTest ? (
+                        <div style={{
+                          background: '#f8fafc',
+                          border: '1px solid #e2e8f0',
+                          borderRadius: '10px',
+                          padding: '10px 12px',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center'
+                        }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <CheckCircle2 size={16} color="#2563eb" />
+                            <div>
+                              <div style={{ fontSize: '0.80rem', fontWeight: 800, color: '#0f172a' }}>
+                                Direct Frame Purchase <span style={{ fontSize: '0.72rem', fontWeight: 600, color: '#64748b' }}>(No eye test requested)</span>
+                              </div>
+                              <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px' }}>
+                                Purpose: <strong style={{ color: '#1e3a8a' }}>{item.requirement?.purpose || 'Everyday / General use'}</strong> • Optical Lens: Standard Optical Lenses
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleEditCartItemAnswers(item)}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              border: '1px solid #cbd5e1',
+                              background: '#ffffff',
+                              color: '#475569',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              cursor: 'pointer'
+                            }}
+                            title="Edit frame purpose"
+                          >
+                            <Edit3 size={11} />
+                            <span>Edit</span>
+                          </button>
+                        </div>
+                      ) : (isSharedGroup && !isFirstInSharedGroup) ? (
+                        <div style={{
+                          background: '#f0fdf4',
+                          border: '1px solid #86efac',
+                          borderRadius: '10px',
+                          padding: '10px 12px',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center'
+                        }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <FileText size={16} color="#059669" />
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <span style={{ fontSize: '0.80rem', fontWeight: 800, color: '#166534' }}>
+                                  {item.requirement?.is_vision_test_requested ? 'Shared Eye Testing Requirement' : 'Shared Eyewear Requirement'}
+                                </span>
+                                <span style={{ background: '#dcfce7', color: '#15803d', padding: '1px 6px', borderRadius: '4px', fontSize: '0.70rem', fontWeight: 800 }}>
+                                  ✓ Group of {sharedGroupItems.length} Frames
+                                </span>
+                              </div>
+                              <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '2px' }}>
+                                Purpose: <strong style={{ color: '#166534' }}>{item.requirement?.purpose || 'Everyday / General use'}</strong> • Vision Test: <strong style={{ color: item.requirement?.is_vision_test_requested ? '#059669' : '#64748b' }}>{item.requirement?.is_vision_test_requested ? 'Requested' : 'Not Requested'}</strong>
+                                {item.requirement?.prescription_file_url && (
+                                  <> • <strong style={{ color: '#0369a1' }}>📎 Prescription Image Attached</strong></>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleEditCartItemAnswers(item)}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              border: '1px solid #2563eb',
+                              background: '#ffffff',
+                              color: '#2563eb',
+                              fontSize: '0.72rem',
+                              fontWeight: 800,
+                              cursor: 'pointer'
+                            }}
+                            title="Edit questionnaire answers"
+                          >
+                            <Edit3 size={11} />
+                            <span>Edit</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{
+                          background: '#f0fdf4',
+                          border: '1px solid #86efac',
+                          borderRadius: '10px',
+                          padding: '10px 12px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px'
+                        }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.80rem', fontWeight: 800, color: '#166534' }}>
+                              <FileText size={14} />
+                              <span>Frame Requirements & Answers</span>
+                              {isSharedGroup && isFirstInSharedGroup && (
+                                <span style={{ background: '#dcfce7', color: '#15803d', padding: '1px 6px', borderRadius: '4px', fontSize: '0.70rem', fontWeight: 800 }}>
+                                  ✓ Shared for {sharedGroupItems.length} Frames
+                                </span>
+                              )}
+                            </div>
+
+                            {/* "Edit Answers" Button */}
+                            <button
+                              type="button"
+                              onClick={() => handleEditCartItemAnswers(item)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '3px 8px',
+                                borderRadius: '6px',
+                                border: '1px solid #2563eb',
+                                background: '#ffffff',
+                                color: '#2563eb',
+                                fontSize: '0.74rem',
+                                fontWeight: 800,
+                                cursor: 'pointer'
+                              }}
+                              title="Edit requirement answers for this frame"
+                            >
+                              <Edit3 size={12} />
+                              <span>Edit Answers</span>
+                            </button>
+                          </div>
+
+                          {/* Purpose Badge */}
+                          <div style={{ fontSize: '0.76rem', color: '#1e293b' }}>
+                            <span style={{ color: '#15803d', fontWeight: 700 }}>• Purpose of Glasses: </span>
+                            <span style={{ background: '#dcfce7', color: '#166534', padding: '1px 6px', borderRadius: '4px', fontWeight: 800 }}>
+                              {item.requirement?.purpose || 'Everyday / General use'}
+                            </span>
+                          </div>
+
+                          {/* Questions & Customer Answers */}
+                          <div style={{ fontSize: '0.75rem', color: '#334155' }}>
+                            <span style={{ color: '#15803d', fontWeight: 700 }}>• Vision Test: </span>
+                            <span>
+                              {item.requirement?.is_vision_test_requested
+                                ? `Yes, Home Vision Test Requested${item.requirement.preferred_test_date ? ` (${item.requirement.preferred_test_date} at ${item.requirement.preferred_test_time})` : ''}`
+                                : (item.requirement?.prescription_file_url ? 'No eye test needed (Prescription image uploaded)' : 'No eye test needed')}
+                            </span>
+                          </div>
+
+                          <div style={{ fontSize: '0.75rem', color: '#334155' }}>
+                            <span style={{ color: '#15803d', fontWeight: 700 }}>• Last Eye Check: </span>
+                            <span>
+                              {item.requirement?.prescription_date || (item.requirement?.existing_prescription_status === 'yes_existing' ? 'Checked within last 3 months' : 'More than 3 months ago')}
+                            </span>
+                          </div>
+
+                          {/* Selected Lens Recommendation */}
+                          <div style={{ fontSize: '0.75rem', color: '#334155' }}>
+                            <span style={{ color: '#15803d', fontWeight: 700 }}>• Lens Preference: </span>
+                            <strong>{item.requirement?.lens_type || 'Standard Optical Lenses'}</strong>
+                          </div>
+
+                          {/* Prescription Details (if present) */}
+                          {item.requirement?.prescription_details && (
+                            <div style={{
+                              background: '#ffffff',
+                              border: '1px solid #bbf7d0',
+                              borderRadius: '6px',
+                              padding: '6px 8px',
+                              fontSize: '0.72rem',
+                              marginTop: '2px'
+                            }}>
+                              <div>
+                                <strong style={{ color: '#1e3a8a' }}>OD (Right):</strong> SPH: {item.requirement.prescription_details.od_sph || '0.00'} | CYL: {item.requirement.prescription_details.od_cyl || '0.00'} | AXIS: {item.requirement.prescription_details.od_axis || '0'}° {item.requirement.prescription_details.od_add ? `| ADD: ${item.requirement.prescription_details.od_add}` : ''}
+                              </div>
+                              <div style={{ marginTop: '2px' }}>
+                                <strong style={{ color: '#1e3a8a' }}>OS (Left):</strong> SPH: {item.requirement.prescription_details.os_sph || '0.00'} | CYL: {item.requirement.prescription_details.os_cyl || '0.00'} | AXIS: {item.requirement.prescription_details.os_axis || '0'}° {item.requirement.prescription_details.os_add ? `| ADD: ${item.requirement.prescription_details.os_add}` : ''}
+                              </div>
+                            </div>
+                          )}
+
+                          {item.requirement?.prescription_file_url && (
+                            <div style={{ fontSize: '0.73rem', color: '#0369a1', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <span>📎 Prescription Image: <strong>Uploaded</strong></span>
+                              <button
+                                type="button"
+                                onClick={() => handleViewPrescriptionDocument(item.requirement.prescription_file_url)}
+                                style={{
+                                  padding: '2px 8px',
+                                  borderRadius: '5px',
+                                  border: '1px solid #7dd3fc',
+                                  background: '#f0f9ff',
+                                  color: '#0369a1',
+                                  fontSize: '0.71rem',
+                                  fontWeight: 700,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                View Image
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Customer Notes */}
+                          {item.requirement?.customer_notes && (
+                            <div style={{ fontSize: '0.73rem', color: '#64748b', fontStyle: 'italic', marginTop: '2px' }}>
+                              Notes: "{item.requirement.customer_notes}"
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Home Trial Selection Checkbox */}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '4px' }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', fontWeight: 700, color: '#334155', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={item.selected_for_trial}
+                            onChange={() => handleToggleCartTrial(item.id, item.selected_for_trial)}
+                            style={{ accentColor: '#0f2a56', cursor: 'pointer' }}
+                          />
+                          <span>Include in Doorstep Trial ({trialCount}/10 frames max)</span>
+                        </label>
+                      </div>
                     </div>
-                  ))}
+                  );
+                })}
                 </div>
               )}
             </div>
@@ -2404,15 +3162,15 @@ export default function CustomerPortal({
             {cartItems.length > 0 && (
               <div style={{ padding: '1.25rem 1.5rem', borderTop: '1px solid #e2e8f0', background: '#f8fafc' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', fontSize: '0.85rem', color: '#64748b' }}>
-                  <span>Total Frame Items:</span>
-                  <span>{cartItems.reduce((acc, i) => acc + i.quantity, 0)} units</span>
+                  <span>Total Frame Units:</span>
+                  <span>{cartItems.reduce((acc, i) => acc + i.quantity, 0)} frames</span>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1rem', fontSize: '1.2rem', fontWeight: 900, color: '#0f172a' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1rem', fontSize: '1.25rem', fontWeight: 900, color: '#0f172a' }}>
                   <span>Subtotal:</span>
                   <span>₹{cartTotal}</span>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: trialCount > 0 ? '1fr 1fr' : '1fr', gap: '8px' }}>
                   {trialCount > 0 && (
                     <button
                       type="button"
@@ -2423,10 +3181,10 @@ export default function CustomerPortal({
                       }}
                       style={{
                         padding: '0.75rem',
-                        background: 'linear-gradient(135deg, #0284c7, #0d9488)',
-                        color: '#ffffff',
-                        border: 'none',
-                        borderRadius: '8px',
+                        background: '#eff6ff',
+                        color: '#0f2a56',
+                        border: '1px solid #bfdbfe',
+                        borderRadius: '10px',
                         fontWeight: 800,
                         fontSize: '0.84rem',
                         cursor: 'pointer',
@@ -2436,35 +3194,32 @@ export default function CustomerPortal({
                         gap: '6px'
                       }}
                     >
-                      <Home size={15} />
+                      <Home size={15} color="#2563eb" />
                       <span>Book Trial ({trialCount})</span>
                     </button>
                   )}
 
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowCartDrawer(false);
-                      setCheckoutModalOpen(true);
-                    }}
+                    onClick={handleProceedToCheckout}
                     style={{
-                      gridColumn: trialCount > 0 ? 'auto' : '1 / -1',
-                      padding: '0.75rem',
-                      background: '#0d7665',
+                      padding: '0.82rem',
+                      background: '#0f2a56',
                       color: '#ffffff',
                       border: 'none',
-                      borderRadius: '8px',
+                      borderRadius: '10px',
                       fontWeight: 800,
-                      fontSize: '0.88rem',
+                      fontSize: '0.92rem',
                       cursor: 'pointer',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      gap: '6px'
+                      gap: '8px',
+                      boxShadow: '0 4px 10px rgba(15, 42, 86, 0.22)'
                     }}
                   >
-                    <CheckCircle2 size={16} />
-                    <span>Proceed to Order</span>
+                    <CheckCircle2 size={18} />
+                    <span>Buy Now / Proceed to Payment (₹{cartTotal})</span>
                   </button>
                 </div>
               </div>
@@ -2473,12 +3228,13 @@ export default function CustomerPortal({
         </div>
       )}
 
-      {/* ----------------- MULTI-SHOP CHECKOUT MODAL ----------------- */}
+      {/* ----------------- ORDER SUMMARY & PAYMENT MODAL ----------------- */}
       {checkoutModalOpen && (
         <div style={{
           position: 'fixed',
           inset: 0,
-          backgroundColor: 'rgba(15, 23, 42, 0.7)',
+          backgroundColor: 'rgba(15, 23, 42, 0.75)',
+          backdropFilter: 'blur(4px)',
           zIndex: 1000,
           display: 'flex',
           alignItems: 'center',
@@ -2487,21 +3243,22 @@ export default function CustomerPortal({
         }}>
           <div style={{
             background: '#ffffff',
-            borderRadius: '16px',
-            maxWidth: '520px',
+            borderRadius: '18px',
+            maxWidth: '620px',
             width: '100%',
-            maxHeight: '90vh',
+            maxHeight: '92vh',
             overflowY: 'auto',
             padding: '1.75rem',
-            boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)'
+            boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)',
+            border: '1px solid #e2e8f0'
           }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', borderBottom: '1px solid #f1f5f9', paddingBottom: '0.75rem' }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a' }}>
-                  Checkout & Confirm Order
+                <h3 style={{ margin: 0, fontSize: '1.30rem', fontWeight: 800, color: '#0f172a' }}>
+                  Order Summary & Payment
                 </h3>
-                <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                  Items from different optical shops are divided and fulfilled directly.
+                <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
+                  Review your frame specifications, customized answers, and select your preferred payment method.
                 </div>
               </div>
               <button
@@ -2509,124 +3266,423 @@ export default function CustomerPortal({
                 onClick={() => setCheckoutModalOpen(false)}
                 style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer' }}
               >
-                <X size={20} />
+                <X size={22} />
               </button>
             </div>
 
             {checkoutResult ? (
               <div style={{ textAlign: 'center', padding: '1.5rem 0' }}>
-                <CheckCircle2 size={48} color="#16a34a" style={{ marginBottom: '1rem' }} />
-                <h4 style={{ margin: '0 0 0.5rem 0', color: '#0f172a', fontSize: '1.15rem' }}>
-                  Orders Placed Successfully!
+                <CheckCircle2 size={54} color="#16a34a" style={{ marginBottom: '1rem' }} />
+                <h4 style={{ margin: '0 0 0.5rem 0', color: '#0f172a', fontSize: '1.25rem', fontWeight: 800 }}>
+                  Order Placed Successfully!
                 </h4>
-                <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '1.5rem' }}>
+                <p style={{ color: '#64748b', fontSize: '0.88rem', marginBottom: '1.5rem' }}>
                   {checkoutResult.message}
                 </p>
-                <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', textAlign: 'left', marginBottom: '1.5rem', fontSize: '0.82rem' }}>
+
+                <div style={{ background: '#f8fafc', padding: '1.25rem', borderRadius: '12px', border: '1px solid #e2e8f0', textAlign: 'left', marginBottom: '1.5rem', fontSize: '0.82rem' }}>
+                  <div style={{ fontWeight: 800, color: '#0f172a', marginBottom: '8px', fontSize: '0.90rem' }}>
+                    Generated Order Details:
+                  </div>
                   {checkoutResult.orders?.map(o => (
-                    <div key={o.order_number} style={{ marginBottom: '6px', borderBottom: '1px solid #e2e8f0', paddingBottom: '4px' }}>
-                      <strong>{o.order_number}</strong>: {o.product_name} • ₹{o.total_amount} (Store: {o.shop_name})
+                    <div key={o.order_number} style={{ marginBottom: '8px', borderBottom: '1px dashed #cbd5e1', paddingBottom: '6px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, color: '#1e3a8a' }}>
+                        <span>Order ID: {o.order_number}</span>
+                        <span>₹{o.total_amount}</span>
+                      </div>
+                      <div style={{ color: '#334155', marginTop: '2px' }}>
+                        Product: <strong>{o.product_name}</strong> • Store: {o.shop_name}
+                      </div>
+                      <div style={{ color: '#64748b', fontSize: '0.75rem', marginTop: '2px' }}>
+                        Payment: <strong>{o.payment_method || checkoutForm.payment_method}</strong> ({o.payment_status || 'Pending'}) {o.transaction_id ? `• Ref: ${o.transaction_id}` : ''}
+                      </div>
                     </div>
                   ))}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCheckoutModalOpen(false);
-                    setCheckoutResult(null);
-                  }}
-                  style={{
-                    padding: '0.65rem 1.5rem',
-                    background: '#0d7665',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '8px',
-                    fontWeight: 700,
-                    cursor: 'pointer'
-                  }}
-                >
-                  Close & View Portal
-                </button>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCheckoutModalOpen(false);
+                      setCheckoutResult(null);
+                      setShowOrdersModal(true);
+                      fetchCustomerOrders();
+                    }}
+                    style={{
+                      padding: '0.75rem 1rem',
+                      background: '#0f172a',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: '8px',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    View in Order History
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCheckoutModalOpen(false);
+                      setCheckoutResult(null);
+                    }}
+                    style={{
+                      padding: '0.75rem 1rem',
+                      background: '#0f2a56',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: '10px',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Continue Shopping
+                  </button>
+                </div>
               </div>
             ) : (
               <form onSubmit={handleCheckoutCart}>
-                <div style={{ marginBottom: '1rem' }}>
-                  <label style={{ display: 'block', fontSize: '0.80rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                    Full Delivery Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={checkoutForm.name}
-                    onChange={(e) => setCheckoutForm({ ...checkoutForm, name: e.target.value })}
-                    style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
-                  />
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '1rem' }}>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.80rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                      Mobile Number *
-                    </label>
-                    <input
-                      type="tel"
-                      required
-                      value={checkoutForm.mobile}
-                      onChange={(e) => setCheckoutForm({ ...checkoutForm, mobile: e.target.value })}
-                      style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
-                    />
+                {/* 1. ORDER SUMMARY: Frames & Question Answers */}
+                <div style={{ marginBottom: '1.25rem' }}>
+                  <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a', marginBottom: '8px' }}>
+                    1. Selected Frames & Requirement Summary ({cartItems.length} items)
                   </div>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.80rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                      Email Address *
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={checkoutForm.email}
-                      onChange={(e) => setCheckoutForm({ ...checkoutForm, email: e.target.value })}
-                      style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
-                    />
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '200px', overflowY: 'auto', paddingRight: '4px' }}>
+                    {cartItems.map((item) => (
+                      <div
+                        key={item.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                          background: '#f8fafc',
+                          border: '1px solid #e2e8f0',
+                          borderRadius: '8px',
+                          padding: '8px 10px',
+                          fontSize: '0.78rem'
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <img
+                            src={item.front_image}
+                            alt={item.name}
+                            style={{ width: '48px', height: '36px', objectFit: 'contain', background: '#ffffff', borderRadius: '4px', border: '1px solid #cbd5e1' }}
+                            onError={(e) => { e.target.src = '/frames/frame_001.svg'; }}
+                          />
+                          <div>
+                            <div style={{ fontWeight: 800, color: '#0f172a' }}>{item.name} ({item.quantity}x)</div>
+                            <div style={{ color: '#64748b', fontSize: '0.72rem' }}>
+                              {item.color} • {item.dimensions || item.size} • Purpose: <strong>{item.requirement?.purpose || 'Everyday'}</strong>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div style={{ fontWeight: 800, color: '#1e3a8a', fontSize: '0.88rem' }}>
+                          ₹{item.line_total}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', padding: '8px 12px', background: '#ecfdf5', borderRadius: '8px', border: '1px solid #a7f3d0' }}>
+                    <span style={{ fontSize: '0.88rem', fontWeight: 800, color: '#065f46' }}>Total Order Amount:</span>
+                    <span style={{ fontSize: '1.20rem', fontWeight: 900, color: '#047857' }}>₹{cartTotal}</span>
                   </div>
                 </div>
 
-                <div style={{ marginBottom: '1rem' }}>
-                  <label style={{ display: 'block', fontSize: '0.80rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                    Residential Address *
-                  </label>
-                  <textarea
-                    rows={3}
-                    required
-                    placeholder="House/Flat No., Apartment, Street, City, Pincode"
-                    value={checkoutForm.address}
-                    onChange={(e) => setCheckoutForm({ ...checkoutForm, address: e.target.value })}
-                    style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
-                  />
-                </div>
+                {/* 2. DELIVERY ADDRESS */}
+                <div style={{ marginBottom: '1.25rem' }}>
+                  <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a', marginBottom: '8px' }}>
+                    2. Delivery Details
+                  </div>
 
-                {/* Prescription Options */}
-                <div style={{ padding: '0.85rem', background: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0', marginBottom: '1rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.82rem', fontWeight: 700, color: '#0f172a', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={checkoutForm.has_prescription}
-                      onChange={(e) => setCheckoutForm({ ...checkoutForm, has_prescription: e.target.checked })}
-                      style={{ accentColor: '#0d7665', cursor: 'pointer' }}
-                    />
-                    <span>I want to attach my eye lens prescription</span>
-                  </label>
-
-                  {checkoutForm.has_prescription && (
-                    <div style={{ marginTop: '0.75rem' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '8px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '3px' }}>
+                        Full Name *
+                      </label>
                       <input
                         type="text"
-                        placeholder="Enter your prescription (e.g. OD: -1.50 SPH, OS: -1.25 SPH)"
-                        value={checkoutForm.prescription_text}
-                        onChange={(e) => setCheckoutForm({ ...checkoutForm, prescription_text: e.target.value })}
-                        style={{ width: '100%', padding: '0.55rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.80rem', boxSizing: 'border-box' }}
+                        required
+                        value={checkoutForm.name}
+                        onChange={(e) => setCheckoutForm({ ...checkoutForm, name: e.target.value })}
+                        style={{ width: '100%', padding: '0.55rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.82rem', boxSizing: 'border-box' }}
                       />
                     </div>
-                  )}
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '3px' }}>
+                        Mobile Number *
+                      </label>
+                      <input
+                        type="tel"
+                        required
+                        value={checkoutForm.mobile}
+                        onChange={(e) => setCheckoutForm({ ...checkoutForm, mobile: e.target.value })}
+                        style={{ width: '100%', padding: '0.55rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ marginBottom: '8px' }}>
+                    <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '3px' }}>
+                      Delivery Address *
+                    </label>
+                    <textarea
+                      rows={2}
+                      required
+                      placeholder="Door/Flat No., Street, Landmark, City, Pincode"
+                      value={checkoutForm.address}
+                      onChange={(e) => setCheckoutForm({ ...checkoutForm, address: e.target.value })}
+                      style={{ width: '100%', padding: '0.55rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                    />
+                  </div>
+                </div>
+
+                {/* 3. PAYMENT OPTIONS */}
+                <div style={{ marginBottom: '1.5rem' }}>
+                  <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a', marginBottom: '8px' }}>
+                    3. Choose Payment Method
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {/* Option: UPI */}
+                    <label style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: checkoutForm.payment_method === 'UPI' ? '2px solid #2563eb' : '1px solid #e2e8f0',
+                      background: checkoutForm.payment_method === 'UPI' ? '#f0fdf4' : '#ffffff',
+                      cursor: 'pointer'
+                    }}>
+                      <input
+                        type="radio"
+                        name="payment_method"
+                        value="UPI"
+                        checked={checkoutForm.payment_method === 'UPI'}
+                        onChange={(e) => setCheckoutForm({ ...checkoutForm, payment_method: e.target.value })}
+                        style={{ accentColor: '#0f2a56' }}
+                      />
+                      <Smartphone size={18} color="#2563eb" />
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a' }}>
+                          UPI (Google Pay, PhonePe, Paytm, BHIM)
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                          Instant digital payment via UPI QR code or VPA
+                        </div>
+                      </div>
+                    </label>
+
+                    {checkoutForm.payment_method === 'UPI' && (
+                      <div style={{ padding: '8px 12px', background: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0', marginLeft: '26px' }}>
+                        <input
+                          type="text"
+                          placeholder="Enter your UPI ID (e.g. name@okaxis, 9800000000@ybl)"
+                          value={checkoutForm.upi_id || ''}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, upi_id: e.target.value })}
+                          style={{ width: '100%', padding: '0.45rem', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.78rem', boxSizing: 'border-box' }}
+                        />
+                      </div>
+                    )}
+
+                    {/* Option: Credit Card */}
+                    <label style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: checkoutForm.payment_method === 'Credit Card' ? '2px solid #2563eb' : '1px solid #e2e8f0',
+                      background: checkoutForm.payment_method === 'Credit Card' ? '#f0fdf4' : '#ffffff',
+                      cursor: 'pointer'
+                    }}>
+                      <input
+                        type="radio"
+                        name="payment_method"
+                        value="Credit Card"
+                        checked={checkoutForm.payment_method === 'Credit Card'}
+                        onChange={(e) => setCheckoutForm({ ...checkoutForm, payment_method: e.target.value })}
+                        style={{ accentColor: '#0f2a56' }}
+                      />
+                      <CreditCard size={18} color="#2563eb" />
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a' }}>
+                          Credit Card (Visa, MasterCard, RuPay, Amex)
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                          Safe & secure 256-bit encrypted online card transaction
+                        </div>
+                      </div>
+                    </label>
+
+                    {checkoutForm.payment_method === 'Credit Card' && (
+                      <div style={{ padding: '8px 12px', background: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0', marginLeft: '26px', display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '6px' }}>
+                        <input
+                          type="text"
+                          placeholder="Card Number"
+                          value={checkoutForm.card_number || ''}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, card_number: e.target.value })}
+                          style={{ padding: '0.45rem', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.78rem', boxSizing: 'border-box' }}
+                        />
+                        <input
+                          type="text"
+                          placeholder="MM/YY"
+                          value={checkoutForm.card_expiry || ''}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, card_expiry: e.target.value })}
+                          style={{ padding: '0.45rem', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.78rem', boxSizing: 'border-box' }}
+                        />
+                        <input
+                          type="password"
+                          maxLength={4}
+                          placeholder="CVV"
+                          value={checkoutForm.card_cvv || ''}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, card_cvv: e.target.value })}
+                          style={{ padding: '0.45rem', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.78rem', boxSizing: 'border-box' }}
+                        />
+                      </div>
+                    )}
+
+                    {/* Option: Debit Card */}
+                    <label style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: checkoutForm.payment_method === 'Debit Card' ? '2px solid #2563eb' : '1px solid #e2e8f0',
+                      background: checkoutForm.payment_method === 'Debit Card' ? '#f0fdf4' : '#ffffff',
+                      cursor: 'pointer'
+                    }}>
+                      <input
+                        type="radio"
+                        name="payment_method"
+                        value="Debit Card"
+                        checked={checkoutForm.payment_method === 'Debit Card'}
+                        onChange={(e) => setCheckoutForm({ ...checkoutForm, payment_method: e.target.value })}
+                        style={{ accentColor: '#0f2a56' }}
+                      />
+                      <CreditCard size={18} color="#0284c7" />
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a' }}>
+                          Debit Card (All Major Indian Banks)
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                          Direct bank debit card verification
+                        </div>
+                      </div>
+                    </label>
+
+                    {checkoutForm.payment_method === 'Debit Card' && (
+                      <div style={{ padding: '8px 12px', background: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0', marginLeft: '26px', display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '6px' }}>
+                        <input
+                          type="text"
+                          placeholder="Card Number"
+                          value={checkoutForm.card_number || ''}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, card_number: e.target.value })}
+                          style={{ padding: '0.45rem', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.78rem', boxSizing: 'border-box' }}
+                        />
+                        <input
+                          type="text"
+                          placeholder="MM/YY"
+                          value={checkoutForm.card_expiry || ''}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, card_expiry: e.target.value })}
+                          style={{ padding: '0.45rem', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.78rem', boxSizing: 'border-box' }}
+                        />
+                        <input
+                          type="password"
+                          maxLength={4}
+                          placeholder="CVV"
+                          value={checkoutForm.card_cvv || ''}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, card_cvv: e.target.value })}
+                          style={{ padding: '0.45rem', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.78rem', boxSizing: 'border-box' }}
+                        />
+                      </div>
+                    )}
+
+                    {/* Option: Net Banking */}
+                    <label style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: checkoutForm.payment_method === 'Net Banking' ? '2px solid #2563eb' : '1px solid #e2e8f0',
+                      background: checkoutForm.payment_method === 'Net Banking' ? '#f0fdf4' : '#ffffff',
+                      cursor: 'pointer'
+                    }}>
+                      <input
+                        type="radio"
+                        name="payment_method"
+                        value="Net Banking"
+                        checked={checkoutForm.payment_method === 'Net Banking'}
+                        onChange={(e) => setCheckoutForm({ ...checkoutForm, payment_method: e.target.value })}
+                        style={{ accentColor: '#0f2a56' }}
+                      />
+                      <Landmark size={18} color="#6366f1" />
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a' }}>
+                          Net Banking
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                          Transfer securely via your bank portal
+                        </div>
+                      </div>
+                    </label>
+
+                    {checkoutForm.payment_method === 'Net Banking' && (
+                      <div style={{ padding: '8px 12px', background: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0', marginLeft: '26px' }}>
+                        <select
+                          value={checkoutForm.net_banking_bank || 'HDFC Bank'}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, net_banking_bank: e.target.value })}
+                          style={{ width: '100%', padding: '0.45rem', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.78rem' }}
+                        >
+                          <option value="HDFC Bank">HDFC Bank</option>
+                          <option value="State Bank of India">State Bank of India (SBI)</option>
+                          <option value="ICICI Bank">ICICI Bank</option>
+                          <option value="Axis Bank">Axis Bank</option>
+                          <option value="Kotak Mahindra Bank">Kotak Mahindra Bank</option>
+                          <option value="Punjab National Bank">Punjab National Bank</option>
+                          <option value="Other Bank">Other Indian Bank</option>
+                        </select>
+                      </div>
+                    )}
+
+                    {/* Option: Cash on Delivery */}
+                    <label style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: checkoutForm.payment_method === 'Cash on Delivery' ? '2px solid #2563eb' : '1px solid #e2e8f0',
+                      background: checkoutForm.payment_method === 'Cash on Delivery' ? '#f0fdf4' : '#ffffff',
+                      cursor: 'pointer'
+                    }}>
+                      <input
+                        type="radio"
+                        name="payment_method"
+                        value="Cash on Delivery"
+                        checked={checkoutForm.payment_method === 'Cash on Delivery'}
+                        onChange={(e) => setCheckoutForm({ ...checkoutForm, payment_method: e.target.value })}
+                        style={{ accentColor: '#0f2a56' }}
+                      />
+                      <Wallet size={18} color="#059669" />
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a' }}>
+                          Cash on Delivery (COD)
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                          Pay with cash or UPI QR when your frames are delivered
+                        </div>
+                      </div>
+                    </label>
+                  </div>
                 </div>
 
                 <div style={{ display: 'flex', gap: '10px' }}>
@@ -2635,13 +3691,15 @@ export default function CustomerPortal({
                     disabled={checkoutSubmitting}
                     style={{
                       flex: 1,
-                      padding: '0.75rem',
-                      background: '#0d7665',
+                      padding: '0.80rem',
+                      background: 'linear-gradient(135deg, #0f2a56 0%, #1e3a8a 100%)',
                       color: '#ffffff',
                       border: 'none',
                       borderRadius: '8px',
                       fontWeight: 800,
-                      cursor: 'pointer'
+                      fontSize: '0.94rem',
+                      cursor: checkoutSubmitting ? 'not-allowed' : 'pointer',
+                      boxShadow: '0 4px 6px -1px rgba(13, 148, 136, 0.25)'
                     }}
                   >
                     {checkoutSubmitting ? 'Placing Orders...' : `Confirm & Place Order (₹${cartTotal})`}
@@ -2650,10 +3708,10 @@ export default function CustomerPortal({
                     type="button"
                     onClick={() => setCheckoutModalOpen(false)}
                     style={{
-                      padding: '0.75rem 1.25rem',
-                      background: '#e2e8f0',
+                      padding: '0.80rem 1.25rem',
+                      background: '#f1f5f9',
                       color: '#475569',
-                      border: 'none',
+                      border: '1px solid #cbd5e1',
                       borderRadius: '8px',
                       fontWeight: 700,
                       cursor: 'pointer'
@@ -2693,7 +3751,7 @@ export default function CustomerPortal({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.25rem' }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Home size={20} color="#0d7665" />
+                  <Home size={20} color="#0f2a56" />
                   <span>EyeReach Doorstep Home Services</span>
                 </h3>
                 <div style={{ fontSize: '0.80rem', color: '#64748b', marginTop: '2px' }}>
@@ -2712,7 +3770,7 @@ export default function CustomerPortal({
             {/* Exactly Three Simple Service Choices (Correction 2) */}
             <div style={{
               display: 'grid',
-              gridTemplateColumns: '1fr 1fr 1fr',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
               gap: '8px',
               marginBottom: '1.25rem'
             }}>
@@ -2721,17 +3779,17 @@ export default function CustomerPortal({
                 onClick={() => setServiceCategory('frame_trial')}
                 style={{
                   cursor: 'pointer',
-                  border: serviceCategory === 'frame_trial' ? '2px solid #0d7665' : '1px solid #cbd5e1',
-                  backgroundColor: serviceCategory === 'frame_trial' ? '#f0fdf4' : '#ffffff',
+                  border: serviceCategory === 'frame_trial' ? '2px solid #0f2a56' : '1px solid #cbd5e1',
+                  backgroundColor: serviceCategory === 'frame_trial' ? '#eff6ff' : '#ffffff',
                   borderRadius: '10px',
                   padding: '0.85rem 0.65rem',
                   transition: 'all 0.2s ease',
                   textAlign: 'left',
-                  boxShadow: serviceCategory === 'frame_trial' ? '0 2px 4px rgba(13, 118, 101, 0.15)' : 'none'
+                  boxShadow: serviceCategory === 'frame_trial' ? '0 2px 4px rgba(15, 42, 86, 0.12)' : 'none'
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 800, fontSize: '0.82rem', color: serviceCategory === 'frame_trial' ? '#0d7665' : '#1e293b' }}>
-                  <Glasses size={17} color={serviceCategory === 'frame_trial' ? '#0d7665' : '#64748b'} />
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 800, fontSize: '0.82rem', color: serviceCategory === 'frame_trial' ? '#0f2a56' : '#1e293b' }}>
+                  <Glasses size={17} color={serviceCategory === 'frame_trial' ? '#0f2a56' : '#64748b'} />
                   <span>A. Frame Trial at Home</span>
                 </div>
                 <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '4px', lineHeight: 1.35 }}>
@@ -2813,7 +3871,7 @@ export default function CustomerPortal({
                 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                     <div style={{ fontSize: '0.85rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Glasses size={16} color="#0d7665" />
+                      <Glasses size={16} color="#0f2a56" />
                       <span>Frame Trial at Home (Up to 10 Frames)</span>
                     </div>
                     <span style={{
@@ -2863,7 +3921,7 @@ export default function CustomerPortal({
                           <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#1e293b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                             {f.name}
                           </div>
-                          <div style={{ fontSize: '0.65rem', color: '#0d7665', fontWeight: 800 }}>
+                          <div style={{ fontSize: '0.65rem', color: '#0f2a56', fontWeight: 800 }}>
                             ₹{f.price}
                           </div>
                         </div>
@@ -2952,7 +4010,7 @@ export default function CustomerPortal({
                       <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
                         Enter Eye Power (Optional if prescription uploaded):
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: '6px', marginBottom: '6px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(75px, 1fr))', gap: '6px', marginBottom: '6px' }}>
                         <input
                           type="number"
                           step="0.25"
@@ -2986,7 +4044,7 @@ export default function CustomerPortal({
                         />
                       </div>
 
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: '6px', marginBottom: '8px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(75px, 1fr))', gap: '6px', marginBottom: '8px' }}>
                         <input
                           type="number"
                           step="0.25"
@@ -3181,7 +4239,7 @@ export default function CustomerPortal({
                   style={{
                     flex: 1,
                     padding: '0.75rem',
-                    background: 'linear-gradient(135deg, #0d7665, #0f766e)',
+                    background: 'linear-gradient(135deg, #0f2a56, #1e3a8a)',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '8px',
@@ -3242,7 +4300,7 @@ export default function CustomerPortal({
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.85rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Package size={22} color="#0d7665" />
+                <Package size={22} color="#0f2a56" />
                 <div>
                   <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a' }}>
                     My Orders & Delivery Tracking
@@ -3287,7 +4345,7 @@ export default function CustomerPortal({
 
             {ordersLoading && orders.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '3rem 1rem', color: '#64748b' }}>
-                <RotateCw size={32} className="animate-spin" color="#0d7665" style={{ margin: '0 auto 0.75rem auto' }} />
+                <RotateCw size={32} className="animate-spin" color="#0f2a56" style={{ margin: '0 auto 0.75rem auto' }} />
                 <div style={{ fontWeight: 700, color: '#0f172a' }}>Loading your orders...</div>
               </div>
             ) : orders.length === 0 ? (
@@ -3302,7 +4360,7 @@ export default function CustomerPortal({
                   onClick={() => setShowOrdersModal(false)}
                   style={{
                     padding: '0.6rem 1.2rem',
-                    background: '#0d7665',
+                    background: '#0f2a56',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '8px',
@@ -3352,7 +4410,7 @@ export default function CustomerPortal({
                               fontSize: '0.70rem',
                               fontWeight: 800,
                               background: isRejected ? '#fee2e2' : ord.status === 'Customer Received' ? '#dcfce7' : ord.status === 'Delivered' ? '#dbeafe' : '#f0fdf4',
-                              color: isRejected ? '#b91c1c' : ord.status === 'Customer Received' ? '#15803d' : ord.status === 'Delivered' ? '#1d4ed8' : '#0d7665',
+                              color: isRejected ? '#b91c1c' : ord.status === 'Customer Received' ? '#15803d' : ord.status === 'Delivered' ? '#1d4ed8' : '#0f2a56',
                               border: `1px solid ${isRejected ? '#fca5a5' : ord.status === 'Customer Received' ? '#86efac' : ord.status === 'Delivered' ? '#93c5fd' : '#bbf7d0'}`
                             }}>
                               {ord.status}
@@ -3362,7 +4420,7 @@ export default function CustomerPortal({
                             <span>Placed on {ord.created_at}</span>
                             <span>•</span>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                              <Store size={12} color="#0d7665" />
+                              <Store size={12} color="#0f2a56" />
                               <strong>{ord.shop_name}</strong>
                             </span>
                           </div>
@@ -3375,6 +4433,37 @@ export default function CustomerPortal({
                           <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
                             Qty: {ord.quantity} item{ord.quantity > 1 ? 's' : ''}
                           </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await fetchCustomerReceipts();
+                              const matched = paymentReceipts.find(r => r.order_id === ord.id || r.order_number === ord.order_number);
+                              if (matched) {
+                                setViewingReceipt({ receipt: matched, type: 'payment' });
+                              } else {
+                                setReceiptsTab('payments');
+                                setShowReceiptsModal(true);
+                              }
+                            }}
+                            style={{
+                              marginTop: '5px',
+                              background: '#f0fdf4',
+                              border: '1px solid #86efac',
+                              borderRadius: '6px',
+                              padding: '3px 8px',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              color: '#15803d',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px'
+                            }}
+                            title="View Official Payment Receipt"
+                          >
+                            <FileText size={11} />
+                            <span>Payment Receipt</span>
+                          </button>
                         </div>
                       </div>
 
@@ -3445,13 +4534,14 @@ export default function CustomerPortal({
                             Delivery Progression:
                           </div>
 
-                          <div style={{
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(6, 1fr)',
-                            gap: '4px',
-                            position: 'relative',
-                            marginBottom: '1rem'
-                          }}>
+                          <div style={{ overflowX: 'auto', marginBottom: '1rem' }}>
+                            <div style={{
+                              display: 'grid',
+                              gridTemplateColumns: 'repeat(6, minmax(56px, 1fr))',
+                              gap: '4px',
+                              position: 'relative',
+                              minWidth: '360px'
+                            }}>
                             {steps.map((st) => {
                               const isCompleted = currentStep > st.step;
                               const isCurrent = currentStep === st.step;
@@ -3464,15 +4554,15 @@ export default function CustomerPortal({
                               let textColor = '#64748b';
 
                               if (isCompleted) {
-                                circleBg = '#0d7665';
+                                circleBg = '#0f2a56';
                                 circleColor = '#ffffff';
-                                circleBorder = '2px solid #0d7665';
-                                textColor = '#0d7665';
+                                circleBorder = '2px solid #0f2a56';
+                                textColor = '#0f2a56';
                                 textWeight = 700;
                               } else if (isCurrent) {
                                 circleBg = '#ffffff';
-                                circleColor = '#0d7665';
-                                circleBorder = '2.5px solid #0d7665';
+                                circleColor = '#0f2a56';
+                                circleBorder = '2.5px solid #0f2a56';
                                 textColor = '#0f172a';
                                 textWeight = 800;
                               }
@@ -3508,6 +4598,7 @@ export default function CustomerPortal({
                                 </div>
                               );
                             })}
+                            </div>
                           </div>
 
                           {/* Delivery Receipt Confirmation Action */}
@@ -3536,7 +4627,7 @@ export default function CustomerPortal({
                                 onClick={() => handleConfirmDelivery(ord.id)}
                                 disabled={confirmingOrderId === ord.id}
                                 style={{
-                                  background: 'linear-gradient(135deg, #0d7665, #0f766e)',
+                                  background: 'linear-gradient(135deg, #0f2a56, #1e3a8a)',
                                   color: '#ffffff',
                                   border: 'none',
                                   borderRadius: '8px',
@@ -3609,7 +4700,7 @@ export default function CustomerPortal({
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Bell size={20} color="#0d7665" />
+                <Bell size={20} color="#0f2a56" />
                 <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>
                   Notifications & Reminders
                 </h3>
@@ -3619,7 +4710,7 @@ export default function CustomerPortal({
                   <button
                     type="button"
                     onClick={handleMarkAllNotifsRead}
-                    style={{ background: 'none', border: 'none', color: '#0d7665', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
+                    style={{ background: 'none', border: 'none', color: '#0f2a56', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
                   >
                     Mark all read
                   </button>
@@ -3680,7 +4771,7 @@ export default function CustomerPortal({
                           }}
                           style={{
                             padding: '0.35rem 0.75rem',
-                            background: '#0d7665',
+                            background: '#0f2a56',
                             color: '#ffffff',
                             border: 'none',
                             borderRadius: '6px',
@@ -3723,7 +4814,7 @@ export default function CustomerPortal({
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <User size={20} color="#0d7665" />
+                <User size={20} color="#0f2a56" />
                 <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: '#0f172a' }}>
                   Customer Profile & Address
                 </h3>
@@ -3811,7 +4902,7 @@ export default function CustomerPortal({
                   style={{
                     flex: 1,
                     padding: '0.7rem',
-                    background: '#0d7665',
+                    background: '#0f2a56',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '8px',
@@ -4032,6 +5123,784 @@ export default function CustomerPortal({
         </div>
       )}
 
+      {/* ----------------- CUSTOMER RECEIPTS & BILLING CENTER MODAL ----------------- */}
+      {showReceiptsModal && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(15, 23, 42, 0.75)',
+          zIndex: 1000,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '1rem'
+        }}>
+          <div style={{
+            background: '#ffffff',
+            borderRadius: '16px',
+            maxWidth: '850px',
+            width: '100%',
+            maxHeight: '90vh',
+            display: 'flex',
+            flexDirection: 'column',
+            boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)',
+            overflow: 'hidden'
+          }}>
+            {/* Header */}
+            <div style={{
+              padding: '1.25rem 1.75rem',
+              borderBottom: '1px solid #e2e8f0',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              background: '#f8fafc'
+            }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <FileText size={22} color="#0f2a56" />
+                  <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a' }}>
+                    Receipts & Billing Center
+                  </h3>
+                </div>
+                <p style={{ margin: '3px 0 0 0', fontSize: '0.80rem', color: '#64748b' }}>
+                  Official Appointment Confirmation Documents & Verified Payment Receipts
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <button
+                  type="button"
+                  onClick={fetchCustomerReceipts}
+                  disabled={receiptsLoading}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '0.4rem 0.75rem',
+                    background: '#ffffff',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '6px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    color: '#334155',
+                    cursor: receiptsLoading ? 'not-allowed' : 'pointer'
+                  }}
+                  title="Refresh receipts"
+                >
+                  <RotateCw size={12} className={receiptsLoading ? 'animate-spin' : ''} />
+                  <span>{receiptsLoading ? 'Loading...' : 'Refresh'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowReceiptsModal(false)}
+                  style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+
+            {/* Navigation Tabs */}
+            <div style={{
+              display: 'flex',
+              borderBottom: '1px solid #e2e8f0',
+              background: '#ffffff',
+              padding: '0 1.5rem'
+            }}>
+              <button
+                type="button"
+                onClick={() => setReceiptsTab('appointments')}
+                style={{
+                  padding: '0.85rem 1.25rem',
+                  border: 'none',
+                  background: 'none',
+                  cursor: 'pointer',
+                  fontSize: '0.85rem',
+                  fontWeight: receiptsTab === 'appointments' ? 800 : 600,
+                  color: receiptsTab === 'appointments' ? '#0f2a56' : '#64748b',
+                  borderBottom: receiptsTab === 'appointments' ? '2.5px solid #0f2a56' : '2.5px solid transparent',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}
+              >
+                <Calendar size={16} />
+                <span>Appointment Confirmations</span>
+                <span style={{
+                  padding: '1px 6px',
+                  borderRadius: '999px',
+                  fontSize: '0.70rem',
+                  fontWeight: 800,
+                  background: receiptsTab === 'appointments' ? '#dcfce7' : '#f1f5f9',
+                  color: receiptsTab === 'appointments' ? '#15803d' : '#64748b'
+                }}>
+                  {appointmentReceipts.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setReceiptsTab('payments')}
+                style={{
+                  padding: '0.85rem 1.25rem',
+                  border: 'none',
+                  background: 'none',
+                  cursor: 'pointer',
+                  fontSize: '0.85rem',
+                  fontWeight: receiptsTab === 'payments' ? 800 : 600,
+                  color: receiptsTab === 'payments' ? '#0f2a56' : '#64748b',
+                  borderBottom: receiptsTab === 'payments' ? '2.5px solid #0f2a56' : '2.5px solid transparent',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}
+              >
+                <ShoppingBag size={16} />
+                <span>Payment Receipts</span>
+                <span style={{
+                  padding: '1px 6px',
+                  borderRadius: '999px',
+                  fontSize: '0.70rem',
+                  fontWeight: 800,
+                  background: receiptsTab === 'payments' ? '#dcfce7' : '#f1f5f9',
+                  color: receiptsTab === 'payments' ? '#15803d' : '#64748b'
+                }}>
+                  {paymentReceipts.length}
+                </span>
+              </button>
+            </div>
+
+            {/* Tab Contents */}
+            <div style={{ flex: 1, overflowY: 'auto', padding: '1.5rem', background: '#f8fafc' }}>
+              {receiptsLoading && appointmentReceipts.length === 0 && paymentReceipts.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '3rem 1rem', color: '#64748b' }}>
+                  <RotateCw size={32} className="animate-spin" color="#0f2a56" style={{ margin: '0 auto 0.75rem auto' }} />
+                  <div style={{ fontWeight: 700, color: '#0f172a' }}>Loading your verified receipts...</div>
+                </div>
+              ) : receiptsTab === 'appointments' ? (
+                /* TAB 1: APPOINTMENT CONFIRMATION RECEIPTS */
+                appointmentReceipts.length === 0 ? (
+                  <div style={{ textAlign: 'center', padding: '3.5rem 1rem', color: '#64748b' }}>
+                    <Calendar size={44} color="#cbd5e1" style={{ margin: '0 auto 0.75rem auto', display: 'block' }} />
+                    <div style={{ fontWeight: 800, fontSize: '1.05rem', color: '#0f172a' }}>No Appointment Receipts Yet</div>
+                    <p style={{ fontSize: '0.82rem', maxWidth: '380px', margin: '6px auto 1.25rem auto', lineHeight: 1.45 }}>
+                      When your optical store confirms or reschedules a home vision test or frame trial, your official confirmation receipt will appear here.
+                    </p>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                    {appointmentReceipts.map((rec) => (
+                      <div
+                        key={rec.id}
+                        style={{
+                          background: '#ffffff',
+                          border: '1px solid #e2e8f0',
+                          borderRadius: '12px',
+                          padding: '1.25rem',
+                          boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px', marginBottom: '0.75rem' }}>
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.92rem', color: '#0f2a56' }}>
+                                {rec.receipt_number}
+                              </span>
+                              <span style={{
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                fontSize: '0.68rem',
+                                fontWeight: 800,
+                                background: rec.appointment_status === 'Confirmed' ? '#dcfce7' : '#e0f2fe',
+                                color: rec.appointment_status === 'Confirmed' ? '#15803d' : '#0369a1',
+                                border: `1px solid ${rec.appointment_status === 'Confirmed' ? '#86efac' : '#bae6fd'}`
+                              }}>
+                                ✓ {rec.appointment_status || 'Confirmed'}
+                              </span>
+                              {rec.version > 1 && (
+                                <span style={{ padding: '1px 6px', borderRadius: '4px', background: '#eff6ff', color: '#1d4ed8', fontSize: '0.68rem', fontWeight: 700 }}>
+                                  v{rec.version} (Rescheduled)
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <span>Ref: <strong>{rec.appointment_code}</strong></span>
+                              <span>•</span>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                <Store size={12} color="#0f2a56" />
+                                <strong>{rec.shop_name}</strong>
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Quick Action Buttons */}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <button
+                              type="button"
+                              onClick={() => setViewingReceipt({ receipt: rec, type: 'appointment' })}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '0.45rem 0.75rem',
+                                background: '#f1f5f9',
+                                border: '1px solid #cbd5e1',
+                                borderRadius: '6px',
+                                fontSize: '0.76rem',
+                                fontWeight: 700,
+                                color: '#334155',
+                                cursor: 'pointer'
+                              }}
+                              title="View formatted receipt"
+                            >
+                              <Eye size={13} />
+                              <span>View</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadReceiptPdf(rec, 'appointment')}
+                              disabled={downloadingReceiptId === rec.id}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '0.45rem 0.75rem',
+                                background: '#0f2a56',
+                                border: 'none',
+                                borderRadius: '6px',
+                                fontSize: '0.76rem',
+                                fontWeight: 700,
+                                color: '#ffffff',
+                                cursor: downloadingReceiptId === rec.id ? 'not-allowed' : 'pointer'
+                              }}
+                              title="Download official PDF document"
+                            >
+                              <Download size={13} />
+                              <span>{downloadingReceiptId === rec.id ? 'Downloading...' : 'PDF'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePrintReceipt(rec, 'appointment')}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '0.45rem 0.75rem',
+                                background: '#ffffff',
+                                border: '1px solid #cbd5e1',
+                                borderRadius: '6px',
+                                fontSize: '0.76rem',
+                                fontWeight: 700,
+                                color: '#475569',
+                                cursor: 'pointer'
+                              }}
+                              title="Print receipt document"
+                            >
+                              <Printer size={13} />
+                              <span>Print</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Details Grid */}
+                        <div style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                          gap: '10px',
+                          background: '#f8fafc',
+                          padding: '0.75rem 1rem',
+                          borderRadius: '8px',
+                          fontSize: '0.78rem'
+                        }}>
+                          <div>
+                            <span style={{ color: '#64748b' }}>Scheduled Schedule:</span>
+                            <div style={{ fontWeight: 700, color: '#0f172a', marginTop: '2px' }}>
+                              📅 {rec.appointment_date} at {rec.appointment_time}
+                            </div>
+                          </div>
+                          <div>
+                            <span style={{ color: '#64748b' }}>Assigned Optometrist:</span>
+                            <div style={{ fontWeight: 700, color: '#0f172a', marginTop: '2px' }}>
+                              👨‍⚕️ {rec.doctor_name || 'Designated Optometrist'}
+                            </div>
+                          </div>
+                          <div>
+                            <span style={{ color: '#64748b' }}>Service Type:</span>
+                            <div style={{ fontWeight: 700, color: '#0f172a', marginTop: '2px' }}>
+                              {rec.service_type === 'frame_trial' ? 'Doorstep Frame Trial' : rec.service_type === 'vision_test' ? 'Home Vision Test' : 'Comprehensive Home Visit'}
+                            </div>
+                          </div>
+                          <div>
+                            <span style={{ color: '#64748b' }}>Destination Address:</span>
+                            <div style={{ fontWeight: 600, color: '#334155', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              📍 {rec.appointment_location || 'Address on file'}
+                            </div>
+                          </div>
+                        </div>
+
+                        {rec.reschedule_history && (
+                          <div style={{ marginTop: '0.5rem', fontSize: '0.72rem', color: '#0369a1', background: '#eff6ff', padding: '4px 8px', borderRadius: '4px' }}>
+                            <strong>Reschedule Log:</strong> {rec.reschedule_history}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : (
+                /* TAB 2: PAYMENT RECEIPTS */
+                paymentReceipts.length === 0 ? (
+                  <div style={{ textAlign: 'center', padding: '3.5rem 1rem', color: '#64748b' }}>
+                    <ShoppingBag size={44} color="#cbd5e1" style={{ margin: '0 auto 0.75rem auto', display: 'block' }} />
+                    <div style={{ fontWeight: 800, fontSize: '1.05rem', color: '#0f172a' }}>No Payment Receipts Yet</div>
+                    <p style={{ fontSize: '0.82rem', maxWidth: '380px', margin: '6px auto 1.25rem auto', lineHeight: 1.45 }}>
+                      Payment receipts generated for your frame purchases or doorstep clinical visits will be archived here.
+                    </p>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                    {paymentReceipts.map((pay) => {
+                      const isPaid = (pay.payment_status || '').toUpperCase() === 'PAID';
+                      return (
+                        <div
+                          key={pay.id}
+                          style={{
+                            background: '#ffffff',
+                            border: '1px solid #e2e8f0',
+                            borderRadius: '12px',
+                            padding: '1.25rem',
+                            boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px', marginBottom: '0.75rem' }}>
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.92rem', color: '#0f172a' }}>
+                                  {pay.receipt_number}
+                                </span>
+                                <span style={{
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  fontSize: '0.68rem',
+                                  fontWeight: 800,
+                                  background: isPaid ? '#dcfce7' : '#fef3c7',
+                                  color: isPaid ? '#15803d' : '#b45309',
+                                  border: `1px solid ${isPaid ? '#86efac' : '#fde68a'}`
+                                }}>
+                                  {isPaid ? '✓ PAID' : '⏳ PENDING CASH COLLECTION'}
+                                </span>
+                                <span style={{ padding: '1px 6px', borderRadius: '4px', background: '#f1f5f9', color: '#475569', fontSize: '0.68rem', fontWeight: 700 }}>
+                                  {pay.receipt_type === 'Order' ? 'Frame Order' : 'Appointment Consultation'}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <span>Ref: <strong>{pay.order_number || pay.appointment_code || 'N/A'}</strong></span>
+                                <span>•</span>
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                  <Store size={12} color="#0f2a56" />
+                                  <strong>{pay.shop_name}</strong>
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Quick Action Buttons */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                              <button
+                                type="button"
+                                onClick={() => setViewingReceipt({ receipt: pay, type: 'payment' })}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  padding: '0.45rem 0.75rem',
+                                  background: '#f1f5f9',
+                                  border: '1px solid #cbd5e1',
+                                  borderRadius: '6px',
+                                  fontSize: '0.76rem',
+                                  fontWeight: 700,
+                                  color: '#334155',
+                                  cursor: 'pointer'
+                                }}
+                                title="View formatted receipt"
+                              >
+                                <Eye size={13} />
+                                <span>View</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadReceiptPdf(pay, 'payment')}
+                                disabled={downloadingReceiptId === pay.id}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  padding: '0.45rem 0.75rem',
+                                  background: isPaid ? '#0f2a56' : '#b45309',
+                                  border: 'none',
+                                  borderRadius: '6px',
+                                  fontSize: '0.76rem',
+                                  fontWeight: 700,
+                                  color: '#ffffff',
+                                  cursor: downloadingReceiptId === pay.id ? 'not-allowed' : 'pointer'
+                                }}
+                                title="Download official PDF document"
+                              >
+                                <Download size={13} />
+                                <span>{downloadingReceiptId === pay.id ? 'Downloading...' : 'PDF'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handlePrintReceipt(pay, 'payment')}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  padding: '0.45rem 0.75rem',
+                                  background: '#ffffff',
+                                  border: '1px solid #cbd5e1',
+                                  borderRadius: '6px',
+                                  fontSize: '0.76rem',
+                                  fontWeight: 700,
+                                  color: '#475569',
+                                  cursor: 'pointer'
+                                }}
+                                title="Print receipt document"
+                              >
+                                <Printer size={13} />
+                                <span>Print</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Details Grid */}
+                          <div style={{
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                            gap: '10px',
+                            background: '#f8fafc',
+                            padding: '0.75rem 1rem',
+                            borderRadius: '8px',
+                            fontSize: '0.78rem'
+                          }}>
+                            <div>
+                              <span style={{ color: '#64748b' }}>Amount:</span>
+                              <div style={{ fontWeight: 900, color: '#0f172a', fontSize: '1rem', marginTop: '1px' }}>
+                                ₹{(pay.amount || 0).toFixed(2)}
+                              </div>
+                            </div>
+                            <div>
+                              <span style={{ color: '#64748b' }}>Payment Mode:</span>
+                              <div style={{ fontWeight: 700, color: '#334155', marginTop: '2px' }}>
+                                💳 {pay.payment_method || 'Cash'}
+                              </div>
+                            </div>
+                            <div>
+                              <span style={{ color: '#64748b' }}>Transaction ID:</span>
+                              <div style={{ fontFamily: 'monospace', fontWeight: 700, color: '#475569', marginTop: '2px' }}>
+                                {pay.transaction_id || 'Pending Settlement'}
+                              </div>
+                            </div>
+                            <div>
+                              <span style={{ color: '#64748b' }}>Settlement Info:</span>
+                              <div style={{ fontWeight: 600, color: isPaid ? '#15803d' : '#b45309', marginTop: '2px' }}>
+                                {isPaid ? `Verified by ${pay.cash_collected_by || 'Store Manager'}` : 'Awaiting physical cash collection'}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              )}
+            </div>
+
+            {/* Footer */}
+            <div style={{
+              padding: '1rem 1.75rem',
+              borderTop: '1px solid #e2e8f0',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              background: '#ffffff'
+            }}>
+              <div style={{ fontSize: '0.76rem', color: '#64748b' }}>
+                Total Verified Receipts: <strong>{appointmentReceipts.length + paymentReceipts.length}</strong>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReceiptsModal(false)}
+                style={{
+                  padding: '0.55rem 1.25rem',
+                  background: '#0f2a56',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '8px',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ----------------- DETAILED RECEIPT VIEW MODAL ----------------- */}
+      {viewingReceipt && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(15, 23, 42, 0.8)',
+          zIndex: 1050,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '1rem'
+        }}>
+          <div style={{
+            background: '#ffffff',
+            borderRadius: '16px',
+            maxWidth: '650px',
+            width: '100%',
+            maxHeight: '92vh',
+            display: 'flex',
+            flexDirection: 'column',
+            boxShadow: '0 25px 50px -12px rgba(0,0,0,0.3)',
+            overflow: 'hidden'
+          }}>
+            {/* Modal Actions Header */}
+            <div style={{
+              padding: '1rem 1.5rem',
+              borderBottom: '1px solid #e2e8f0',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              background: '#f8fafc'
+            }}>
+              <span style={{ fontSize: '0.84rem', fontWeight: 800, color: '#334155' }}>
+                {viewingReceipt.type === 'appointment' ? 'Appointment Confirmation' : 'Payment Receipt'}
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadReceiptPdf(viewingReceipt.receipt, viewingReceipt.type)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '0.4rem 0.75rem',
+                    background: '#0f2a56',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '6px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <Download size={13} />
+                  <span>Download PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePrintReceipt(viewingReceipt.receipt, viewingReceipt.type)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '0.4rem 0.75rem',
+                    background: '#ffffff',
+                    color: '#334155',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '6px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <Printer size={13} />
+                  <span>Print</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewingReceipt(null)}
+                  style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+
+            {/* Printable Receipt Paper Body */}
+            <div style={{ flex: 1, overflowY: 'auto', padding: '2rem', background: '#f1f5f9' }}>
+              <div style={{
+                background: '#ffffff',
+                border: '1px solid #cbd5e1',
+                borderRadius: '12px',
+                padding: '2rem',
+                boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)'
+              }}>
+                {/* Brand & Letterhead */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #0f2a56', paddingBottom: '1rem', marginBottom: '1.25rem' }}>
+                  <div>
+                    <div style={{ fontSize: '1.5rem', fontWeight: 900, color: '#0f2a56', letterSpacing: '-0.5px' }}>
+                      EyeReach
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                      Smart Optical Care & Doorstep Vision Services
+                    </div>
+                    <div style={{ fontSize: '0.78rem', color: '#334155', marginTop: '4px' }}>
+                      Dispensary: <strong>{viewingReceipt.receipt.shop_name}</strong>
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <span style={{
+                      padding: '3px 10px',
+                      borderRadius: '6px',
+                      fontSize: '0.75rem',
+                      fontWeight: 800,
+                      background: viewingReceipt.type === 'appointment' ? '#dcfce7' : ((viewingReceipt.receipt.payment_status || '').toUpperCase() === 'PAID' ? '#dcfce7' : '#fef3c7'),
+                      color: viewingReceipt.type === 'appointment' ? '#15803d' : ((viewingReceipt.receipt.payment_status || '').toUpperCase() === 'PAID' ? '#15803d' : '#b45309')
+                    }}>
+                      {viewingReceipt.type === 'appointment' ? (viewingReceipt.receipt.appointment_status || 'CONFIRMED') : (viewingReceipt.receipt.payment_status || 'PAID')}
+                    </span>
+                    <div style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.85rem', color: '#0f172a', marginTop: '6px' }}>
+                      {viewingReceipt.receipt.receipt_number}
+                    </div>
+                    <div style={{ fontSize: '0.70rem', color: '#64748b', marginTop: '2px' }}>
+                      Issued: {viewingReceipt.receipt.confirmation_date || (viewingReceipt.receipt.created_at ? new Date(viewingReceipt.receipt.created_at).toLocaleDateString() : 'N/A')}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Info Cards Grid */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '1.25rem' }}>
+                  <div style={{ background: '#f8fafc', padding: '0.85rem', borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '0.78rem' }}>
+                    <div style={{ fontWeight: 800, textTransform: 'uppercase', color: '#475569', fontSize: '0.70rem', marginBottom: '4px' }}>
+                      Customer Information
+                    </div>
+                    <div style={{ fontWeight: 700, color: '#0f172a' }}>{viewingReceipt.receipt.customer_name}</div>
+                    <div style={{ color: '#475569' }}>📞 {viewingReceipt.receipt.customer_phone}</div>
+                    {viewingReceipt.receipt.customer_email && <div style={{ color: '#475569' }}>✉️ {viewingReceipt.receipt.customer_email}</div>}
+                    {viewingReceipt.receipt.appointment_location && (
+                      <div style={{ color: '#64748b', marginTop: '2px' }}>📍 {viewingReceipt.receipt.appointment_location}</div>
+                    )}
+                  </div>
+
+                  <div style={{ background: '#f8fafc', padding: '0.85rem', borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '0.78rem' }}>
+                    <div style={{ fontWeight: 800, textTransform: 'uppercase', color: '#475569', fontSize: '0.70rem', marginBottom: '4px' }}>
+                      Optical Store & Clinic
+                    </div>
+                    <div style={{ fontWeight: 700, color: '#0f172a' }}>{viewingReceipt.receipt.shop_name}</div>
+                    {viewingReceipt.receipt.shop_phone && <div style={{ color: '#475569' }}>📞 {viewingReceipt.receipt.shop_phone}</div>}
+                    {viewingReceipt.receipt.shop_address && <div style={{ color: '#64748b' }}>📍 {viewingReceipt.receipt.shop_address}</div>}
+                    {viewingReceipt.type === 'appointment' && (
+                      <div style={{ color: '#0f2a56', fontWeight: 700, marginTop: '2px' }}>
+                        Optometrist: {viewingReceipt.receipt.doctor_name || 'Store Optometrist'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Particulars Table */}
+                {viewingReceipt.type === 'appointment' ? (
+                  <div>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.80rem', marginBottom: '1rem' }}>
+                      <thead>
+                        <tr style={{ background: '#f1f5f9', borderBottom: '1px solid #cbd5e1', textAlign: 'left', color: '#334155' }}>
+                          <th style={{ padding: '8px 10px' }}>Service Category</th>
+                          <th style={{ padding: '8px 10px' }}>Appointment Code</th>
+                          <th style={{ padding: '8px 10px' }}>Scheduled Date</th>
+                          <th style={{ padding: '8px 10px' }}>Slot Time</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                          <td style={{ padding: '8px 10px', fontWeight: 700 }}>
+                            {viewingReceipt.receipt.service_type === 'frame_trial' ? 'Doorstep Frame Trial' : viewingReceipt.receipt.service_type === 'vision_test' ? 'Home Vision Test' : 'Doorstep Optical Service'}
+                          </td>
+                          <td style={{ padding: '8px 10px', fontFamily: 'monospace' }}>{viewingReceipt.receipt.appointment_code}</td>
+                          <td style={{ padding: '8px 10px' }}>{viewingReceipt.receipt.appointment_date}</td>
+                          <td style={{ padding: '8px 10px' }}>{viewingReceipt.receipt.appointment_time}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+
+                    {viewingReceipt.receipt.reschedule_history && (
+                      <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: '0.65rem 0.85rem', borderRadius: '6px', fontSize: '0.74rem', color: '#1d4ed8', marginBottom: '1rem' }}>
+                        <strong>Reschedule Record:</strong> {viewingReceipt.receipt.reschedule_history}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.80rem', marginBottom: '1rem' }}>
+                      <thead>
+                        <tr style={{ background: '#f1f5f9', borderBottom: '1px solid #cbd5e1', textAlign: 'left', color: '#334155' }}>
+                          <th style={{ padding: '8px 10px' }}>Description</th>
+                          <th style={{ padding: '8px 10px' }}>Reference</th>
+                          <th style={{ padding: '8px 10px' }}>Mode</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right' }}>Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                          <td style={{ padding: '8px 10px', fontWeight: 700 }}>{viewingReceipt.receipt.description}</td>
+                          <td style={{ padding: '8px 10px', fontFamily: 'monospace' }}>{viewingReceipt.receipt.order_number || viewingReceipt.receipt.appointment_code || 'N/A'}</td>
+                          <td style={{ padding: '8px 10px' }}>{viewingReceipt.receipt.payment_method || 'Cash'}</td>
+                          <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 800, fontSize: '0.90rem' }}>
+                            ₹{(viewingReceipt.receipt.amount || 0).toFixed(2)}
+                          </td>
+                        </tr>
+                        <tr style={{ background: '#f8fafc', fontWeight: 800 }}>
+                          <td colSpan={3} style={{ padding: '8px 10px', textAlign: 'right' }}>Total Amount:</td>
+                          <td style={{ padding: '8px 10px', textAlign: 'right', color: '#0f2a56', fontSize: '0.95rem' }}>
+                            ₹{(viewingReceipt.receipt.amount || 0).toFixed(2)}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+
+                    {viewingReceipt.receipt.cash_collected_by && (
+                      <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', padding: '0.65rem 0.85rem', borderRadius: '6px', fontSize: '0.74rem', color: '#166534', marginBottom: '1rem' }}>
+                        ✓ <strong>Verified Payment:</strong> Cash received and validated by <strong>{viewingReceipt.receipt.cash_collected_by}</strong>.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Footer disclaimer */}
+                <div style={{ borderTop: '1px dashed #cbd5e1', paddingTop: '0.75rem', fontSize: '0.70rem', color: '#94a3b8', textAlign: 'center' }}>
+                  Authentic EyeReach Digital Document • Verified Optical Network Certificate • System Hash Validated
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Bottom Close */}
+            <div style={{ padding: '0.85rem 1.5rem', borderTop: '1px solid #e2e8f0', textAlign: 'right', background: '#ffffff' }}>
+              <button
+                type="button"
+                onClick={() => setViewingReceipt(null)}
+                style={{
+                  padding: '0.55rem 1.25rem',
+                  background: '#f1f5f9',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '8px',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  color: '#475569',
+                  cursor: 'pointer'
+                }}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Floating Action Feedback Toast */}
       {actionToast && (
         <div style={{
@@ -4061,8 +5930,8 @@ export default function CustomerPortal({
         isOpen={Boolean(selectedProductForDetail)}
         onClose={() => setSelectedProductForDetail(null)}
         onAddToCart={(prod) => {
-          handleAddToCart(prod);
           setSelectedProductForDetail(null);
+          handleTriggerAiAssistantForAddToCart(prod);
         }}
         onTryOn={(prod) => {
           setSelectedProductForDetail(null);
@@ -4073,6 +5942,25 @@ export default function CustomerPortal({
           fetchProducts();
           fetchCart();
         }}
+      />
+
+      {/* AI CUSTOMER REQUIREMENT ASSISTANT (Process 5) */}
+      <AiRequirementAssistantModal
+        key={aiAssistantEditCartItemId ? `edit-cart-${aiAssistantEditCartItemId}` : (aiAssistantTargetProduct ? `assistant-prod-${aiAssistantTargetProduct.id}` : 'assistant-none')}
+        isOpen={showAiAssistantModal}
+        onClose={() => {
+          setShowAiAssistantModal(false);
+          setAiAssistantTargetProduct(null);
+          setAiAssistantInitialRequirement(null);
+          setAiAssistantEditCartItemId(null);
+        }}
+        targetProduct={aiAssistantTargetProduct}
+        initialRequirement={aiAssistantInitialRequirement}
+        editCartItemId={aiAssistantEditCartItemId}
+        cartItems={cartItems}
+        customerUser={customerUser}
+        shopId={selectedShopId || 1}
+        onConfirmed={handleAiAssistantConfirmed}
       />
 
     </div>

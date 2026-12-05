@@ -1,6 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import axios from 'axios';
-import { Camera, RefreshCw, AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, X, Glasses } from 'lucide-react';
+import { Camera, RefreshCw, AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, X, Glasses, ShoppingBag, Calendar, ScanFace, Sun, Target, Zap, Star, LogOut, Menu, User, Sparkles } from 'lucide-react';
 import './App.css';
 import VirtualTryOn from './components/VirtualTryOn';
 import FitStabilityReport from './components/FitStabilityReport';
@@ -9,6 +9,7 @@ import ShopDashboard from './components/ShopDashboard/ShopDashboard';
 import CustomerPortal from './components/CustomerPortal/CustomerPortal';
 import AppointmentScheduler from './components/AppointmentScheduler';
 import DoctorDashboard from './components/DoctorDashboard/DoctorDashboard';
+import FrameSelectionWorkflowModal from './components/FrameSelectionWorkflowModal';
 
 const API_BASE = '';
 
@@ -151,7 +152,37 @@ export const CAMERA_GUIDANCE_STRINGS = {
     stage_title_4: "Follow left-side instruction",
     stage_title_5: "Follow right-side instruction",
     stage_title_6: "Review captured images",
-    stage_title_7: "Continue to Face Shape Analysis"
+    stage_title_7: "Continue to Face Shape Analysis",
+    capture_successful: "Capture successful ✓",
+    validating_quality: "Checking image quality...",
+    quality_issue_title: "IMAGE QUALITY ISSUE",
+    quality_issue_subtitle: "Please adjust your position and retake your photo.",
+    retake_image: "Retake Image",
+    retake_front: "Retake Front View",
+    retake_left: "Retake Left Profile",
+    retake_right: "Retake Right Profile",
+    restart_scan: "Restart Face Scan",
+    switch_camera: "Switch Camera",
+    front_camera: "Front Camera",
+    back_camera: "Back Camera",
+    analyzing_straight_face: "Analyzing your face scan now.",
+    blur: "Blurry image detected. Please hold your device steady and avoid moving.",
+    too_dark: "Insufficient lighting. Please move to a brighter, well-lit area.",
+    too_bright: "Excessive brightness or glare detected. Please avoid harsh backlighting.",
+    no_face: "Face not detected. Please position your face clearly in the camera frame.",
+    face_too_small: "Face is too far away. Please come closer to the camera.",
+    face_too_large: "Face is too close to the camera. Please step back slightly.",
+    face_not_centered: "Incorrect face positioning. Please center your face in the oval frame.",
+    not_facing_camera: "Please face the camera directly.",
+    head_not_level: "Head is tilted. Please keep your head level and look straight.",
+    excessive_head_pose: "Head is tilted or turned. Please look straight at the camera.",
+    multiple_faces: "Multiple faces detected. Please ensure only one person is in the frame.",
+    eyes_closed_or_blinking: "Eyes closed or blinking detected. Please keep both eyes open.",
+    invalid_image: "Image could not be processed. Please try again with clear lighting.",
+    waiting: "Looking for face. Please position your face in the frame.",
+    facial_regions_obscured: "Facial features obscured. Please ensure forehead, cheeks, and chin are visible.",
+    wrong_direction: "Wrong turn direction. Please turn your head in the indicated direction.",
+    insufficient_yaw: "Turn angle too slight. Please turn your head further into profile view."
   },
   ta: {
     too_far: "கொஞ்சம் முன்னாடி வாங்க. துல்லியமான முக வடிவ பகுப்பாய்விற்கு உங்கள் முகம் மிகவும் தொலைவில் உள்ளது.",
@@ -184,7 +215,37 @@ export const CAMERA_GUIDANCE_STRINGS = {
     stage_title_4: "இடது பக்க வழிகாட்டலைப் பின்பற்றவும்",
     stage_title_5: "வலது பக்க வழிகாட்டலைப் பின்பற்றவும்",
     stage_title_6: "எடுக்கப்பட்ட படங்களைச் சரிபார்க்கவும்",
-    stage_title_7: "முக வடிவ பகுப்பாய்வைத் தொடரவும்"
+    stage_title_7: "முக வடிவ பகுப்பாய்வைத் தொடரவும்",
+    capture_successful: "படம் வெற்றிகரமாக எடுக்கப்பட்டது ✓",
+    validating_quality: "படத்தின் தரம் சரிபார்க்கப்படுகிறது...",
+    quality_issue_title: "படத் தரத்தில் சிக்கல்",
+    quality_issue_subtitle: "தயவுசெய்து உங்கள் நிலையை சரிசெய்து மீண்டும் படம் எடுக்கவும்.",
+    retake_image: "மீண்டும் படம் எடுக்கவும்",
+    retake_front: "முன்பக்கப் படத்தை மீண்டும் எடுக்கவும்",
+    retake_left: "இடது பக்கத்தை மீண்டும் எடுக்கவும்",
+    retake_right: "வலது பக்கத்தை மீண்டும் எடுக்கவும்",
+    restart_scan: "முக ஸ்கேனை மீண்டும் தொடங்கவும்",
+    switch_camera: "கேமராவை மாற்றவும்",
+    front_camera: "முன்பக்க கேமரா",
+    back_camera: "பின்பக்க கேமரா",
+    analyzing_straight_face: "உங்கள் முக ஸ்கேன் இப்போது பகுப்பாய்வு செய்யப்படுகிறது.",
+    blur: "மங்கலான படம் கண்டறியப்பட்டது. தயவுசெய்து சாதனத்தை அசையாமல் நிலையாகப் பிடிக்கவும்.",
+    too_dark: "போதிய வெளிச்சம் இல்லை. தயவுசெய்து வெளிச்சமான இடத்திற்குச் செல்லவும்.",
+    too_bright: "அதிகப்படியான வெளிச்சம் அல்லது ஒளி பிரதிபலிப்பு. நேரடி வெளிச்சத்தைத் தவிர்க்கவும்.",
+    no_face: "முகம் கண்டறியப்படவில்லை. தயவுசெய்து உங்கள் முகத்தை சட்டகத்தில் தெளிவாக வைக்கவும்.",
+    face_too_small: "முகம் மிகவும் தொலைவில் உள்ளது. தயவுசெய்து கேமராவிற்கு சற்று அருகில் வரவும்.",
+    face_too_large: "முகம் கேமராவிற்கு மிக அருகில் உள்ளது. சற்று பின்னால் செல்லவும்.",
+    face_not_centered: "தவறான முக நிலை. உங்கள் முகத்தை நீள்வட்ட சட்டகத்தின் நடுவில் வைக்கவும்.",
+    not_facing_camera: "தயவுசெய்து கேமராவை நேரடியாக நேராகப் பார்க்கவும்.",
+    head_not_level: "தலை சாய்ந்துள்ளது. தலையை நேராக வைத்து நேராகப் பாருங்கள்.",
+    excessive_head_pose: "தலை சாய்ந்துள்ளது அல்லது திரும்பியுள்ளது. கேமராவை நேராகப் பாருங்கள்.",
+    multiple_faces: "பல முகங்கள் கண்டறியப்பட்டன. ஒரு நபர் மட்டுமே சட்டகத்தில் இருப்பதை உறுதிப்படுத்தவும்.",
+    eyes_closed_or_blinking: "கண்கள் மூடியிருப்பது கண்டறியப்பட்டது. இரு கண்களையும் திறந்து வைக்கவும்.",
+    invalid_image: "படத்தைச் செயலாக்க முடியவில்லை. தெளிவான வெளிச்சத்தில் மீண்டும் முயற்சிக்கவும்.",
+    waiting: "முகத்தை தேடுகிறது. உங்கள் முகத்தை சட்டகத்தில் வைக்கவும்.",
+    facial_regions_obscured: "முகத்தின் பகுதிகள் மறைக்கப்பட்டுள்ளன. நெற்றி, கன்னங்கள் மற்றும் தாடை தெரியும்படி வைக்கவும்.",
+    wrong_direction: "தவறான திசையில் திரும்பியுள்ளீர்கள். சுட்டிக்காட்டப்பட்ட திசையில் திரும்பவும்.",
+    insufficient_yaw: "திரும்பிய கோணம் போதாது. தலையை இன்னும் சற்று பக்கவாட்டில் திருப்பவும்."
   },
   hi: {
     too_far: "थोड़ा पास आइए। सटीक चेहरा विश्लेषण के लिए आपका चेहरा बहुत दूर है।",
@@ -217,7 +278,37 @@ export const CAMERA_GUIDANCE_STRINGS = {
     stage_title_4: "बाईं तरफ के निर्देश का पालन करें",
     stage_title_5: "दाईं तरफ के निर्देश का पालन करें",
     stage_title_6: "लिए गए फोटो की समीक्षा करें",
-    stage_title_7: "चेहरा विश्लेषण जारी रखें"
+    stage_title_7: "चेहरा विश्लेषण जारी रखें",
+    capture_successful: "फोटो सफलतापूर्वक ली गई ✓",
+    validating_quality: "फोटो गुणवत्ता की जाँच की जा रही है...",
+    quality_issue_title: "फोटो गुणवत्ता समस्या",
+    quality_issue_subtitle: "कृपया अपनी स्थिति ठीक करें और दोबारा फोटो लें।",
+    retake_image: "दोबारा फोटो लें",
+    retake_front: "सामने का फोटो दोबारा लें",
+    retake_left: "बाईं प्रोफ़ाइल दोबारा लें",
+    retake_right: "दाईं प्रोफ़ाइल दोबारा लें",
+    restart_scan: "फेस स्कैन दोबारा शुरू करें",
+    switch_camera: "कैमरा बदलें",
+    front_camera: "सामने का कैमरा",
+    back_camera: "पीछे का कैमरा",
+    analyzing_straight_face: "अब आपके चेहरे के स्कैन का विश्लेषण किया जा रहा है।",
+    blur: "धुंधला फोटो पहचाना गया। कृपया कैमरे को स्थिर रखें और हिलें नहीं।",
+    too_dark: "अपर्याप्त रोशनी। कृपया अच्छी रोशनी वाली जगह पर जाएँ।",
+    too_bright: "अत्यधिक चमक या चकाचौंध। कृपया सीधी तेज़ रोशनी से बचें।",
+    no_face: "चेहरा नहीं मिला। कृपया अपना चेहरा फ्रेम में साफ़ रखें।",
+    face_too_small: "चेहरा बहुत दूर है। कृपया कैमरे के थोड़ा पास आइए।",
+    face_too_large: "चेहरा कैमरे के बहुत पास है। कृपया थोड़ा पीछे जाइए।",
+    face_not_centered: "चेहरे की गलत स्थिति। कृपया अपना चेहरा बीच में रखें।",
+    not_facing_camera: "कृपया सीधे कैमरे की तरफ देखिए।",
+    head_not_level: "सिर झुका हुआ है। कृपया सिर सीधा रखें और सीधे देखें।",
+    excessive_head_pose: "सिर झुका या मुड़ा हुआ है। कृपया कैमरे की तरफ सीधे देखिए।",
+    multiple_faces: "एक से अधिक चेहरे पहचाने गए। कृपया केवल एक व्यक्ति ही फ्रेम में रहें।",
+    eyes_closed_or_blinking: "आँखें बंद या झपकी पहचानी गई। कृपया दोनों आँखें खुली रखें।",
+    invalid_image: "फोटो संसाधित नहीं हो सकी। कृपया अच्छी रोशनी में पुनः प्रयास करें।",
+    waiting: "चेहरा ढूँढ रहे हैं। कृपया अपना चेहरा फ्रेम में रखें।",
+    facial_regions_obscured: "चेहरे का हिस्सा ढका हुआ है। माथा, गाल और ठुड्डी साफ़ दिखनी चाहिए।",
+    wrong_direction: "गलत दिशा में मुड़े हैं। कृपया बताई गई दिशा में मुड़ें।",
+    insufficient_yaw: "मोड़ का कोण कम है। कृपया सिर को और थोड़ा घुमाएँ।"
   }
 };
 
@@ -235,8 +326,15 @@ export const getGuidanceText = (phraseOrKey, langOverride = null) => {
   if (dict && dict[phraseOrKey]) {
     return dict[phraseOrKey];
   }
+  const cleanKey = String(phraseOrKey || '').toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  if (dict && dict[cleanKey]) {
+    return dict[cleanKey];
+  }
   if (CAMERA_GUIDANCE_STRINGS.en && CAMERA_GUIDANCE_STRINGS.en[phraseOrKey]) {
     return CAMERA_GUIDANCE_STRINGS.en[phraseOrKey];
+  }
+  if (CAMERA_GUIDANCE_STRINGS.en && CAMERA_GUIDANCE_STRINGS.en[cleanKey]) {
+    return CAMERA_GUIDANCE_STRINGS.en[cleanKey];
   }
   return phraseOrKey;
 };
@@ -416,6 +514,10 @@ function App() {
   const [activeView, setActiveView] = useState('dashboard'); // 'dashboard' | 'scanner'
   const [homeVisitSelectedFrames, setHomeVisitSelectedFrames] = useState([]);
   const [selectedScanFrames, setSelectedScanFrames] = useState([]);
+  const [showFrameSelectionModal, setShowFrameSelectionModal] = useState(false);
+  const [openCartOnCatalog, setOpenCartOnCatalog] = useState(false);
+  const [appointmentTestingRequirements, setAppointmentTestingRequirements] = useState(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const handleToggleScanFrameSelection = (frame) => {
     setSelectedScanFrames((prev) => {
@@ -763,6 +865,19 @@ function App() {
     }
   }, []);
   
+  const [cameraFacingMode, setCameraFacingMode] = useState('user');
+  const cameraFacingModeRef = useRef('user');
+  const [captureQualityError, setCaptureQualityError] = useState(null);
+
+  const toggleCameraFacingMode = useCallback(() => {
+    const nextMode = cameraFacingModeRef.current === 'user' ? 'environment' : 'user';
+    cameraFacingModeRef.current = nextMode;
+    setCameraFacingMode(nextMode);
+    if (activeStreamRef.current) {
+      startAutomaticAnalysis(straightFaceOnlyRef.current);
+    }
+  }, []);
+
   const faceShapeLocked = useRef(false);
   const stabilityCountRef = useRef(0);
   const activeStreamRef = useRef(null);
@@ -1973,25 +2088,84 @@ function App() {
           }
 
           if (stabilityCountRef.current >= GUIDANCE_CONFIG.REQUIRED_STABILITY_FRAMES) {
-            captureSubStateRef.current = CAPTURE_SUBSTATES.CAPTURING;
+            if (isCapturingFrameRef.current) return;
             isCapturingFrameRef.current = true;
-            setPoseStatus('Capturing image');
-            playCaptureChime();
-            setFlashActive(true);
+            captureSubStateRef.current = CAPTURE_SUBSTATES.CAPTURING;
+            
+            const lang = scanLanguageRef.current || 'en';
+            setPoseStatus(getGuidanceText('validating_quality', lang));
+            setLiveGuidance({
+              main: getGuidanceText('validating_quality', lang),
+              key: 'validating_quality',
+              corrective: false
+            });
 
             let primaryBlob = capturedBlobsRef.current.frontBlobs[0];
             if (!primaryBlob) {
               primaryBlob = await captureCanvasBlobAsync();
               if (primaryBlob) capturedBlobsRef.current.frontBlobs.push(primaryBlob);
             }
-            if (primaryBlob) {
-              setCapturedImage(URL.createObjectURL(primaryBlob));
+
+            if (!primaryBlob) {
+              isCapturingFrameRef.current = false;
+              captureSubStateRef.current = CAPTURE_SUBSTATES.WAITING_FOR_POSE;
+              return;
             }
+
+            // Strictly validate captured image quality BEFORE declaring success or proceeding
+            let qualityCheckResult = null;
+            try {
+              const fdQuality = new FormData();
+              fdQuality.append('image', primaryBlob, 'quality.jpg');
+              const qualityResponse = await axios.post(`${API_BASE}/api/analyze/quality`, fdQuality);
+              qualityCheckResult = qualityResponse.data?.quality;
+            } catch (qErr) {
+              console.warn("Quality validation call exception:", qErr);
+            }
+
+            if (!qualityCheckResult || qualityCheckResult.status !== 'valid') {
+              const reasons = (qualityCheckResult && qualityCheckResult.reasons && qualityCheckResult.reasons.length > 0)
+                ? qualityCheckResult.reasons
+                : ['invalid_image'];
+              const primaryReason = reasons[0];
+              const explanationText = getQualityMessage(primaryReason, lang);
+
+              // Clear captured invalid blobs so we don't proceed with bad data
+              capturedBlobsRef.current.frontBlobs = [];
+              stabilityCountRef.current = 0;
+              setStabilityProgress(0);
+              captureSubStateRef.current = CAPTURE_SUBSTATES.WAITING_FOR_POSE;
+              isCapturingFrameRef.current = false;
+
+              // Display the real issue with a clear message and retake option
+              setCaptureQualityError({
+                reasons: reasons,
+                primaryReason: primaryReason,
+                explanation: explanationText
+              });
+
+              setPoseStatus(getGuidanceText('quality_issue_title', lang));
+              setLiveGuidance({
+                main: explanationText,
+                key: primaryReason,
+                corrective: true
+              });
+
+              // Inform the customer via voice in their selected language
+              speakVoice(primaryReason, null, true, lang);
+              return;
+            }
+
+            // Quality is ACCEPTABLE!
+            setCaptureQualityError(null);
+            playCaptureChime();
+            setFlashActive(true);
+            setCapturedImage(URL.createObjectURL(primaryBlob));
 
             captureSubStateRef.current = CAPTURE_SUBSTATES.CAPTURE_COMPLETE;
             setSessionState(SMART_GUIDED_STATES.CAPTURING_FRONT);
             sessionStateRef.current = SMART_GUIDED_STATES.CAPTURING_FRONT;
-            setPoseStatus('Capture successful');
+            setPoseStatus(getGuidanceText('capture_successful', lang));
             setLiveGuidance({
               main: getGuidanceText('front_success', lang),
               key: 'front_success',
@@ -2023,7 +2197,7 @@ function App() {
             sideStabilityStartTimeRef.current = 0;
             setStabilityProgress(0);
             turnTransitionUntilRef.current = Date.now() + GUIDANCE_CONFIG.TRANSITION_GRACE_MS;
-            setPoseStatus('Turn head left');
+            setPoseStatus(getGuidanceText('turn_left', lang));
             setLiveGuidance({
               main: getGuidanceText('turn_left', lang),
               key: 'turn_left',
@@ -2224,26 +2398,70 @@ function App() {
             if (isCapturingFrameRef.current) return;
             isCapturingFrameRef.current = true;
             captureSubStateRef.current = CAPTURE_SUBSTATES.CAPTURING;
-            setPoseStatus('Capturing');
-            playCaptureChime();
-            setFlashActive(true);
+            setPoseStatus(getGuidanceText('validating_quality', lang));
+            setLiveGuidance({
+              main: getGuidanceText('validating_quality', lang),
+              key: 'validating_quality',
+              corrective: false
+            });
 
             const leftBlob = await captureCanvasBlobAsync();
             if (!leftBlob || leftBlob.size < 500) {
               console.warn("Failed to capture left blob from canvas");
               isCapturingFrameRef.current = false;
               captureSubStateRef.current = CAPTURE_SUBSTATES.WAITING_FOR_POSE;
-              setFlashActive(false);
               return;
             }
 
+            // Pre-validate side profile image quality BEFORE declaring left_success
+            let leftQualityRes = null;
+            try {
+              const fdL = new FormData();
+              fdL.append('image', leftBlob, 'left.jpg');
+              const res = await axios.post(`${API_BASE}/api/analyze/side-profile/left`, fdL);
+              leftQualityRes = res.data;
+            } catch (err) {
+              console.warn("Left side quality check error:", err);
+            }
+
+            if (leftQualityRes && leftQualityRes.status === 'invalid' && leftQualityRes.quality?.status === 'invalid') {
+              const reasons = leftQualityRes.quality?.reasons || ['invalid_image'];
+              const primaryReason = reasons[0];
+              const explanationText = getQualityMessage(primaryReason, lang);
+
+              stabilityCountRef.current = 0;
+              sideStabilityStartTimeRef.current = 0;
+              setStabilityProgress(0);
+              captureSubStateRef.current = CAPTURE_SUBSTATES.WAITING_FOR_POSE;
+              isCapturingFrameRef.current = false;
+
+              setCaptureQualityError({
+                reasons: reasons,
+                primaryReason: primaryReason,
+                explanation: explanationText
+              });
+
+              setPoseStatus(getGuidanceText('quality_issue_title', lang));
+              setLiveGuidance({
+                main: explanationText,
+                key: primaryReason,
+                corrective: true
+              });
+              speakVoice(primaryReason, null, true, lang);
+              return;
+            }
+
+            // Quality is acceptable
+            setCaptureQualityError(null);
+            playCaptureChime();
+            setFlashActive(true);
             capturedBlobsRef.current.leftBlob = leftBlob;
             setCapturedLeftImage(URL.createObjectURL(leftBlob));
 
             captureSubStateRef.current = CAPTURE_SUBSTATES.CAPTURE_COMPLETE;
             setSessionState(SMART_GUIDED_STATES.CAPTURING_LEFT);
             sessionStateRef.current = SMART_GUIDED_STATES.CAPTURING_LEFT;
-            setPoseStatus('Capture successful');
+            setPoseStatus(getGuidanceText('capture_successful', lang));
             setLiveGuidance({
               main: getGuidanceText('left_success', lang),
               key: 'left_success',
@@ -2476,26 +2694,70 @@ function App() {
             if (isCapturingFrameRef.current) return;
             isCapturingFrameRef.current = true;
             captureSubStateRef.current = CAPTURE_SUBSTATES.CAPTURING;
-            setPoseStatus('Capturing');
-            playCaptureChime();
-            setFlashActive(true);
+            setPoseStatus(getGuidanceText('validating_quality', lang));
+            setLiveGuidance({
+              main: getGuidanceText('validating_quality', lang),
+              key: 'validating_quality',
+              corrective: false
+            });
 
             const rightBlob = await captureCanvasBlobAsync();
             if (!rightBlob || rightBlob.size < 500) {
               console.warn("Failed to capture right blob from canvas");
               isCapturingFrameRef.current = false;
               captureSubStateRef.current = CAPTURE_SUBSTATES.WAITING_FOR_POSE;
-              setFlashActive(false);
               return;
             }
 
+            // Pre-validate side profile image quality BEFORE declaring right_success
+            let rightQualityRes = null;
+            try {
+              const fdR = new FormData();
+              fdR.append('image', rightBlob, 'right.jpg');
+              const res = await axios.post(`${API_BASE}/api/analyze/side-profile/right`, fdR);
+              rightQualityRes = res.data;
+            } catch (err) {
+              console.warn("Right side quality check error:", err);
+            }
+
+            if (rightQualityRes && rightQualityRes.status === 'invalid' && rightQualityRes.quality?.status === 'invalid') {
+              const reasons = rightQualityRes.quality?.reasons || ['invalid_image'];
+              const primaryReason = reasons[0];
+              const explanationText = getQualityMessage(primaryReason, lang);
+
+              stabilityCountRef.current = 0;
+              sideStabilityStartTimeRef.current = 0;
+              setStabilityProgress(0);
+              captureSubStateRef.current = CAPTURE_SUBSTATES.WAITING_FOR_POSE;
+              isCapturingFrameRef.current = false;
+
+              setCaptureQualityError({
+                reasons: reasons,
+                primaryReason: primaryReason,
+                explanation: explanationText
+              });
+
+              setPoseStatus(getGuidanceText('quality_issue_title', lang));
+              setLiveGuidance({
+                main: explanationText,
+                key: primaryReason,
+                corrective: true
+              });
+              speakVoice(primaryReason, null, true, lang);
+              return;
+            }
+
+            // Quality is acceptable
+            setCaptureQualityError(null);
+            playCaptureChime();
+            setFlashActive(true);
             capturedBlobsRef.current.rightBlob = rightBlob;
             setCapturedRightImage(URL.createObjectURL(rightBlob));
 
             captureSubStateRef.current = CAPTURE_SUBSTATES.CAPTURE_COMPLETE;
             setSessionState(SMART_GUIDED_STATES.CAPTURING_RIGHT);
             sessionStateRef.current = SMART_GUIDED_STATES.CAPTURING_RIGHT;
-            setPoseStatus('Capture successful');
+            setPoseStatus(getGuidanceText('capture_successful', lang));
             setLiveGuidance({
               main: getGuidanceText('right_success', lang),
               key: 'right_success',
@@ -2515,7 +2777,7 @@ function App() {
             stopCameraAndMesh();
             setSessionState(SMART_GUIDED_STATES.PROCESSING);
             sessionStateRef.current = SMART_GUIDED_STATES.PROCESSING;
-            setPoseStatus('Capture successful');
+            setPoseStatus(getGuidanceText('capture_successful', lang));
             setLiveGuidance({
               main: getGuidanceText('all_success', lang),
               key: 'all_success',
@@ -2588,7 +2850,7 @@ function App() {
 
     try {
       const mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 1280, min: 640 }, height: { ideal: 720, min: 480 } },
+        video: { facingMode: cameraFacingModeRef.current ? { ideal: cameraFacingModeRef.current } : 'user', width: { ideal: 1280, min: 640 }, height: { ideal: 720, min: 480 } },
         audio: false
       });
       setStream(mediaStream);
@@ -2663,6 +2925,7 @@ function App() {
     setCapturedImage(null);
     setCapturedRightImage(null);
     setCapturedLeftImage(null);
+    setCaptureQualityError(null);
     faceShapeLocked.current = false;
     
     stabilityCountRef.current = 0;
@@ -2680,7 +2943,7 @@ function App() {
     try {
       const mediaStream = await navigator.mediaDevices.getUserMedia({
         video: { 
-          facingMode: 'user', 
+          facingMode: cameraFacingModeRef.current ? { ideal: cameraFacingModeRef.current } : 'user', 
           width: { ideal: 1280, min: 640 }, 
           height: { ideal: 720, min: 480 } 
         },
@@ -2813,6 +3076,7 @@ function App() {
 
   const cancelAnalysis = () => {
     stopCameraAndMesh();
+    setCaptureQualityError(null);
     stabilityCountRef.current = 0;
     sideStabilityStartTimeRef.current = 0;
     setStabilityProgress(0);
@@ -3095,7 +3359,7 @@ function App() {
 
     try {
       const mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 1280, min: 640 }, height: { ideal: 720, min: 480 } },
+        video: { facingMode: cameraFacingModeRef.current ? { ideal: cameraFacingModeRef.current } : 'user', width: { ideal: 1280, min: 640 }, height: { ideal: 720, min: 480 } },
         audio: false
       });
       const videoTracks = mediaStream.getVideoTracks();
@@ -3255,23 +3519,23 @@ function App() {
     }
   };
 
-  const getQualityMessage = (reason) => {
-    const reasons = {
-      'no_face': 'Face not detected. Please position your face in the frame.',
-      'not_facing_camera': 'Please face the camera directly.',
-      'head_not_level': 'Keep your head level and try again.',
-      'excessive_head_pose': 'Please face the camera directly.',
-      'face_not_centered': 'Keep your face centered.',
-      'face_too_small': 'Please come a little closer. Your face is too far for accurate face shape analysis.',
-      'face_too_large': 'Please move a little back. Your face is too close to the camera.',
-      'multiple_faces': 'Multiple faces detected. Please ensure only one person is in the frame.',
-      'too_dark': 'Lighting is too dark. Please move to a brighter area.',
-      'too_bright': 'Lighting is too harsh. Please reduce glare.',
-      'blur': 'Hold steady and avoid rapid motion.',
-      'invalid_image': 'Image could not be processed. Please try again.',
-      'waiting': 'Face not detected. Please position your face in the frame.'
-    };
-    return reasons[reason] || reason;
+  const getQualityMessage = (reason, langOverride = null) => {
+    const lang = langOverride || scanLanguageRef.current || currentAppLanguage || 'en';
+    const dict = CAMERA_GUIDANCE_STRINGS[lang] || CAMERA_GUIDANCE_STRINGS.en;
+    if (dict && dict[reason]) {
+      return dict[reason];
+    }
+    const cleanReason = String(reason || '').toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    if (dict && dict[cleanReason]) {
+      return dict[cleanReason];
+    }
+    if (CAMERA_GUIDANCE_STRINGS.en && CAMERA_GUIDANCE_STRINGS.en[reason]) {
+      return CAMERA_GUIDANCE_STRINGS.en[reason];
+    }
+    if (CAMERA_GUIDANCE_STRINGS.en && CAMERA_GUIDANCE_STRINGS.en[cleanReason]) {
+      return CAMERA_GUIDANCE_STRINGS.en[cleanReason];
+    }
+    return reason;
   };
 
   const isSessionActive = [
@@ -3480,28 +3744,168 @@ function App() {
     );
   };
 
+  // EyeReach: Unified Persistent Top Navigation Bar across all customer views
+  const renderCustomerNavbar = (showLangSelector = false) => {
+    const navItems = [
+      { id: 'catalog', label: 'Browse Frames', icon: ShoppingBag },
+      { id: 'scan', label: 'Face & Fit Scan', icon: ScanFace },
+      { id: 'appointment', label: 'Book Home Visit', icon: Calendar }
+    ];
+
+    const isItemActive = (id) => {
+      if (id === 'scan') return activeView === 'dashboard' || activeView === 'scanner';
+      return activeView === id;
+    };
+
+    const handleNavClick = (id) => {
+      setMobileNavOpen(false);
+      if (id === 'scan') {
+        if (activeView !== 'scanner' && activeView !== 'dashboard') {
+          setActiveView('dashboard');
+        }
+      } else {
+        setActiveView(id);
+      }
+    };
+
+    return (
+      <header className="er-navbar" style={{ marginBottom: 0 }}>
+        <div className="er-navbar-inner">
+          {/* Left: Brand */}
+          <div
+            className="er-brand"
+            onClick={() => handleNavClick('catalog')}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => { if (e.key === 'Enter') handleNavClick('catalog'); }}
+          >
+            <div className="er-brand-mark">
+              <EyeReachLogo size={24} />
+            </div>
+            <div>
+              <div className="er-brand-title">EyeReach</div>
+              <div className="er-brand-sub">Home Eye Care &amp; Eyewear</div>
+            </div>
+          </div>
+
+          {/* Center: Clear Primary Navigation */}
+          <nav className="er-nav-links" aria-label="Main navigation">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = isItemActive(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavClick(item.id)}
+                  className={`er-nav-link ${active ? 'active' : ''}`}
+                >
+                  <Icon size={16} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right: Language (if scan view), User Pill, Sign Out + Mobile Toggle */}
+          <div className="er-nav-right">
+            {showLangSelector && (
+              <div className="er-hide-mobile">
+                {renderLanguageSelector(true)}
+              </div>
+            )}
+
+            <div className="er-nav-right-desktop" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div className="eyereach-nav-user-pill" title={currentUser?.name || currentUser?.email}>
+                <span className="eyereach-user-dot" />
+                <span className="eyereach-nav-user-name">
+                  {currentUser?.isGuest ? 'Guest Session' : (currentUser?.name || currentUser?.email)}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="er-btn-signout"
+              >
+                <LogOut size={15} />
+                <span>Sign Out</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="er-mobile-toggle"
+              onClick={() => setMobileNavOpen((prev) => !prev)}
+              aria-label="Toggle navigation menu"
+            >
+              {mobileNavOpen ? <X size={20} /> : <Menu size={20} />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Drawer */}
+        <div className={`er-mobile-nav-drawer ${mobileNavOpen ? 'open' : ''}`}>
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = isItemActive(item.id);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleNavClick(item.id)}
+                className={`er-nav-link ${active ? 'active' : ''}`}
+                style={{ width: '100%', justifyContent: 'flex-start', padding: '0.7rem 0.9rem' }}
+              >
+                <Icon size={17} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+          {showLangSelector && (
+            <div style={{ padding: '4px 0' }}>
+              {renderLanguageSelector(true)}
+            </div>
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '8px', borderTop: '1px solid #e2e8f0' }}>
+            <span style={{ fontSize: '0.84rem', fontWeight: 700, color: '#0f2a56', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <User size={15} />
+              {currentUser?.isGuest ? 'Guest Session' : (currentUser?.name || currentUser?.email)}
+            </span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="er-btn-signout"
+            >
+              <LogOut size={14} />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+      </header>
+    );
+  };
+
   if (isCheckingSession) {
     return (
       <div style={{
         minHeight: '100vh',
-        background: 'radial-gradient(ellipse at 50% 30%, #0c2b29 0%, #061517 60%, #030a0c 100%)',
+        background: 'linear-gradient(160deg, #f8fafc 0%, #eff6ff 100%)',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        color: '#ffffff',
-        fontFamily: 'system-ui, -apple-system, sans-serif'
+        color: '#0f2a56',
+        fontFamily: 'Inter, system-ui, -apple-system, sans-serif'
       }}>
-        <div style={{
-          animation: 'pulse 1.8s ease-in-out infinite'
-        }}>
-          <EyeReachLogo size={80} />
+        <div>
+          <EyeReachLogo size={68} />
         </div>
-        <div style={{ marginTop: '24px', fontSize: '1.4rem', fontWeight: 800, letterSpacing: '0.5px' }}>
-          Eye<span style={{ color: '#2dd4bf' }}>Reach</span>
+        <div style={{ marginTop: '18px', fontSize: '1.35rem', fontWeight: 800, letterSpacing: '-0.02em', color: '#0f2a56' }}>
+          Eye<span style={{ color: '#2563eb' }}>Reach</span>
         </div>
-        <div style={{ marginTop: '8px', fontSize: '0.85rem', color: '#94a3b8' }}>
-          Restoring your authenticated session...
+        <div style={{ marginTop: '6px', fontSize: '0.88rem', color: '#64748b' }}>
+          Loading your workspace...
         </div>
       </div>
     );
@@ -3547,8 +3951,9 @@ function App() {
   // EyeReach: Appointment Scheduling Page (Meeting & Home Testing)
   if (activeView === 'appointment') {
     return (
-      <>
+      <div className="er-app-shell">
         {renderWelcomeBanner()}
+        {renderCustomerNavbar(false)}
         <AppointmentScheduler 
           onBack={() => setActiveView('catalog')}
           onOpenScan={() => setActiveView('dashboard')}
@@ -3563,112 +3968,25 @@ function App() {
             rightSideResult,
             headCircumferenceResult
           }}
+          initialPurpose={appointmentTestingRequirements?.purpose}
+          initialAdditionalMessage={appointmentTestingRequirements?.additionalMessage}
+          initialSelectedTests={appointmentTestingRequirements?.selectedTests}
         />
-      </>
+      </div>
     );
   }
 
   // MODULE 7: Customer Application (Boutique & Catalog Browsing)
   if (activeView === 'catalog') {
     return (
-      <div>
+      <div className="er-app-shell">
         {renderWelcomeBanner()}
-        {/* Navigation Bar */}
-        <div style={{
-          backgroundColor: '#0f172a',
-          color: '#ffffff',
-          padding: '0.75rem 2rem',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          borderBottom: '1px solid #1e293b',
-          flexWrap: 'wrap',
-          gap: '10px'
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span style={{ fontSize: '1.4rem' }}>👓</span>
-            <span style={{ fontWeight: 800, fontSize: '1.15rem', color: '#ffffff' }}>EyeReach – Home Testing App</span>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <button
-              onClick={() => setActiveView('catalog')}
-              style={{
-                background: '#0d7665',
-                color: '#ffffff',
-                border: 'none',
-                padding: '0.5rem 1rem',
-                borderRadius: '8px',
-                fontWeight: 700,
-                fontSize: '0.82rem',
-                cursor: 'pointer'
-              }}
-            >
-              🛍️ Optical Boutique
-            </button>
-
-            <button
-              onClick={() => setActiveView('appointment')}
-              style={{
-                background: 'linear-gradient(135deg, #0284c7 0%, #0d9488 100%)',
-                color: '#ffffff',
-                border: 'none',
-                padding: '0.5rem 1rem',
-                borderRadius: '8px',
-                fontWeight: 700,
-                fontSize: '0.82rem',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                boxShadow: '0 2px 8px rgba(2, 132, 199, 0.25)'
-              }}
-            >
-              📅 Schedule an Appointment
-            </button>
-
-            <button
-              onClick={() => setActiveView('dashboard')}
-              style={{
-                background: 'rgba(255,255,255,0.1)',
-                color: '#ffffff',
-                border: '1px solid rgba(255,255,255,0.2)',
-                padding: '0.5rem 1rem',
-                borderRadius: '8px',
-                fontWeight: 700,
-                fontSize: '0.82rem',
-                cursor: 'pointer'
-              }}
-            >
-              📷 3-View Biometric Scan
-            </button>
-
-            <div className="eyereach-nav-user-pill" title={currentUser?.name || currentUser?.email}>
-              <span className="eyereach-user-dot" />
-              <span className="eyereach-nav-user-name">
-                {currentUser?.isGuest ? 'Guest Session' : (currentUser?.name ? `Hello, ${currentUser.name}` : `Hello, ${currentUser?.email}`)}
-              </span>
-            </div>
-
-            <button
-              onClick={handleLogout}
-              style={{
-                background: 'transparent',
-                color: '#ef4444',
-                border: 'none',
-                padding: '0.5rem',
-                fontWeight: 700,
-                fontSize: '0.82rem',
-                cursor: 'pointer'
-              }}
-            >
-              Sign Out
-            </button>
-          </div>
-        </div>
+        {renderCustomerNavbar(false)}
 
         <CustomerPortal
           customerUser={currentUser}
+          autoOpenCart={openCartOnCatalog}
+          onCartDrawerClosed={() => setOpenCartOnCatalog(false)}
           onOpenAppointment={(frames) => {
             if (frames && Array.isArray(frames)) {
               setHomeVisitSelectedFrames(frames);
@@ -3732,135 +4050,94 @@ function App() {
 
   if (activeView === 'dashboard') {
     return (
-      <div className="dashboard-container" style={{minHeight: '100vh', background: '#f8fafc', color: '#0f172a', padding: '1.5rem', fontFamily: 'system-ui, -apple-system, sans-serif'}}>
+      <div className="er-app-shell">
         {renderWelcomeBanner()}
+        {renderCustomerNavbar(true)}
         <div className="scan-dashboard-wrapper">
-          {/* Header */}
-          <div className="scan-dashboard-header">
+          {/* Page Header */}
+          <div className="er-page-header">
             <div>
-              <h1 className="scan-dashboard-title">EyeReach – Home Testing App</h1>
-              <div className="scan-dashboard-subtitle">Biometric Eyewear Fitting & Style Intelligence</div>
+              <h1 className="er-page-title">Face Scan &amp; Biometric Fitting</h1>
+              <p className="er-page-desc">
+                Measure your face shape and pupillary distance (IPD) with your camera to get personalized eyewear frame matches.
+              </p>
             </div>
-            <div style={{display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap'}}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               {renderLanguageSelector()}
-              <button 
-                onClick={() => setActiveView('catalog')}
-                style={{
-                  background: '#0d7665',
-                  color: '#ffffff',
-                  border: 'none',
-                  padding: '0.5rem 1rem',
-                  borderRadius: '8px',
-                  fontWeight: 700,
-                  fontSize: '0.85rem',
-                  cursor: 'pointer'
-                }}
-              >
-                🛍️ Optical Boutique
-              </button>
-              <button 
-                onClick={() => setActiveView('appointment')}
-                style={{
-                  background: 'linear-gradient(135deg, #0284c7 0%, #0d9488 100%)',
-                  color: '#ffffff',
-                  border: 'none',
-                  padding: '0.5rem 1rem',
-                  borderRadius: '8px',
-                  fontWeight: 700,
-                  fontSize: '0.85rem',
-                  cursor: 'pointer'
-                }}
-              >
-                📅 Schedule Appointment
-              </button>
-              <div className={`scan-user-pill ${currentUser?.isGuest ? 'guest' : ''}`}>
-                <span>{currentUser?.isGuest ? '👤 Guest Session' : `👤 ${currentUser?.name || currentUser?.email}`}</span>
-              </div>
-              <button 
-                className="scan-btn-signout"
-                onClick={handleLogout}
-              >
-                Sign Out
-              </button>
             </div>
           </div>
 
           {/* Guest Notice Banner */}
           {currentUser?.isGuest && (
             <div className="scan-guest-banner">
-              <strong>Guest Access Mode:</strong> You are using EyeReach – Home Testing App as a guest. All camera scans and frame recommendations remain private and temporary to your current browser session. No permanent profile data is stored without an account.
+              <strong>Guest Access Mode:</strong> You are using EyeReach as a guest. Camera scans and frame recommendations remain private to your current browser session.
             </div>
           )}
 
           {/* If there are existing scan results in this session, show a shortcut */}
           {showResults && phase2Result && (
             <div style={{
-              background: '#ecfdf5',
-              border: '2px solid #a7f3d0',
-              borderRadius: '12px',
+              background: '#eff6ff',
+              border: '1.5px solid #bfdbfe',
+              borderRadius: '14px',
               padding: '1rem 1.5rem',
-              marginBottom: '2rem',
+              marginBottom: '1.75rem',
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
               flexWrap: 'wrap',
               gap: '1rem'
             }}>
-              <div>
-                <strong style={{color: '#065f46', fontSize: '1.05rem'}}>✓ Active Face Scan Available:</strong>
-                <span style={{color: '#047857', marginLeft: '0.5rem', fontSize: '0.95rem'}}>
-                  {scanMode === 'straight' ? 'Straight Face Scan' : 'Complete Three-View Scan'} ({phase1Result?.face_shape || 'Face Detected'}, IPD: {phase2Result.ipd?.ipd_mm?.toFixed(1)} mm)
-                </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <CheckCircle2 size={22} color="#2563eb" />
+                <div>
+                  <strong style={{ color: '#0f2a56', fontSize: '1rem' }}>Active Face Scan Ready:</strong>
+                  <span style={{ color: '#1e3a8a', marginLeft: '0.45rem', fontSize: '0.92rem' }}>
+                    {scanMode === 'straight' ? 'Straight Face Scan' : 'Unified Three-View Scan'} ({phase1Result?.face_shape || 'Face Detected'}, IPD: {phase2Result.ipd?.ipd_mm?.toFixed(1)} mm)
+                  </span>
+                </div>
               </div>
               <button 
                 className="btn primary"
                 onClick={() => setActiveView('scanner')}
-                style={{minHeight: '44px', padding: '0.6rem 1.25rem', fontSize: '0.95rem'}}
+                style={{ flex: '0 0 auto', minHeight: '42px', padding: '0.6rem 1.25rem', fontSize: '0.90rem', borderRadius: '10px' }}
               >
-                View Scan Results & Recommendations →
+                <span>View Scan Results &amp; Recommendations</span>
+                <ArrowRight size={16} />
               </button>
             </div>
           )}
 
           {/* Pre-Scan Instructions & Guide */}
-          <div style={{ maxWidth: '860px', margin: '0 auto' }}>
-            {/* Header info */}
-            <div style={{ textAlign: 'center', marginBottom: '1.75rem' }}>
-              <h2 style={{ fontSize: '1.65rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.4rem' }}>
-                Face Scan & Biometric Fitting
-              </h2>
-              <p style={{ fontSize: '0.95rem', color: '#64748b', maxWidth: '620px', margin: '0 auto' }}>
-                Get accurate face shape analysis, pupillary distance (IPD), and tailored eyewear recommendations in seconds using your camera.
-              </p>
-            </div>
-
+          <div style={{ maxWidth: '920px', margin: '0 auto' }}>
             {/* Step 1: Pre-Scan Preparation Checklist */}
             <div style={{ marginBottom: '1.75rem' }}>
-              <div style={{ fontSize: '0.85rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#0d9488', marginBottom: '0.75rem' }}>
-                📋 Before You Begin
+              <div style={{ fontSize: '0.82rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#1e3a8a', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <CheckCircle2 size={15} color="#2563eb" />
+                <span>Step 1: Quick Preparation Before Scanning</span>
               </div>
               <div className="pre-scan-guide-grid">
                 <div className="pre-scan-guide-card">
-                  <div className="pre-scan-guide-card-icon">💡</div>
+                  <div className="pre-scan-guide-card-icon"><Sun size={22} color="#2563eb" /></div>
                   <div className="pre-scan-guide-card-title">1. Good Lighting</div>
                   <div className="pre-scan-guide-card-desc">
-                    Position yourself facing natural or room light. Avoid backlighting and harsh dark shadows on your face.
+                    Face natural or bright room light. Avoid strong backlighting or dark shadows on your face.
                   </div>
                 </div>
 
                 <div className="pre-scan-guide-card">
-                  <div className="pre-scan-guide-card-icon">👓</div>
+                  <div className="pre-scan-guide-card-icon"><Glasses size={22} color="#2563eb" /></div>
                   <div className="pre-scan-guide-card-title">2. Clear Face Visibility</div>
                   <div className="pre-scan-guide-card-desc">
-                    Keep hair away from your forehead and eyes. Remove glasses, sunglasses, or hats before starting.
+                    Keep hair away from your forehead and eyes. Remove existing glasses or hats before starting.
                   </div>
                 </div>
 
                 <div className="pre-scan-guide-card">
-                  <div className="pre-scan-guide-card-icon">📸</div>
+                  <div className="pre-scan-guide-card-icon"><Camera size={22} color="#2563eb" /></div>
                   <div className="pre-scan-guide-card-title">3. Camera at Eye Level</div>
                   <div className="pre-scan-guide-card-desc">
-                    Hold your device at eye level about arm's length (40–60 cm) away and look straight at the camera.
+                    Hold your device at eye level about arm's length (40–60 cm) away and look straight ahead.
                   </div>
                 </div>
               </div>
@@ -3868,17 +4145,18 @@ function App() {
 
             {/* Step 2: Choose Scan Mode */}
             <div>
-              <div style={{ fontSize: '0.85rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#0d9488', marginBottom: '0.75rem' }}>
-                🎯 Choose Your Scan Mode
+              <div style={{ fontSize: '0.82rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#1e3a8a', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Target size={15} color="#2563eb" />
+                <span>Step 2: Choose Your Scan Mode</span>
               </div>
               <div className="pre-scan-options-container">
                 {/* Option 1: Straight Face Scan */}
                 <div className="pre-scan-option-box">
                   <div>
-                    <span className="pre-scan-badge">⚡ Quick Fit • ~3 seconds</span>
+                    <span className="pre-scan-badge">Quick Fit • ~3 seconds</span>
                     <div className="pre-scan-box-title">Straight Face Scan</div>
                     <div className="pre-scan-box-desc">
-                      Captures your frontal view to determine your exact face shape and calculate precise iris-calibrated IPD.
+                      Captures your frontal view to determine your face shape and calculate iris-calibrated IPD.
                     </div>
                     <div className="pre-scan-box-meta">
                       <span>✓ Face Shape Classification</span>
@@ -3890,17 +4168,18 @@ function App() {
                     style={{ width: '100%', padding: '0.75rem 1rem', fontSize: '0.95rem' }}
                     onClick={() => startAutomaticAnalysis(true)}
                   >
-                    Start Straight Face Scan
+                    <Camera size={18} />
+                    <span>Start Straight Face Scan</span>
                   </button>
                 </div>
 
                 {/* Option 2: Unified Three-View Scan */}
                 <div className="pre-scan-option-box highlight">
                   <div>
-                    <span className="pre-scan-badge primary">⭐ Recommended • ~15 seconds</span>
+                    <span className="pre-scan-badge primary">Recommended • ~15 seconds</span>
                     <div className="pre-scan-box-title">Unified Three-View Scan</div>
                     <div className="pre-scan-box-desc">
-                      Guided 3-angle scan (Front, Left, Right) measuring face shape, IPD, temple length, and cranial head circumference.
+                      Guided 3-angle scan (Front, Left, Right) measuring face shape, IPD, temple length, and head fit.
                     </div>
                     <div className="pre-scan-box-meta">
                       <span>✓ Full 3-Angle Geometry</span>
@@ -3915,7 +4194,8 @@ function App() {
                           style={{ flex: '1 1 180px', padding: '0.75rem 1rem', fontSize: '0.9rem' }}
                           onClick={startThreeViewReusingFront}
                         >
-                          ⚡ Continue 3-View
+                          <Zap size={17} />
+                          <span>Continue 3-View</span>
                         </button>
                         <button 
                           className="scan-action-btn outline"
@@ -3931,9 +4211,56 @@ function App() {
                         style={{ width: '100%', padding: '0.75rem 1rem', fontSize: '0.95rem' }}
                         onClick={() => startAutomaticAnalysis(false)}
                       >
-                        Start Unified Three-View Scan
+                        <ScanFace size={18} />
+                        <span>Start Unified Three-View Scan</span>
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      className="scan-action-btn outline"
+                      style={{
+                        width: '100%',
+                        padding: '0.65rem 1rem',
+                        fontSize: '0.85rem',
+                        marginTop: '10px',
+                        border: '1.5px dashed #3b82f6',
+                        color: '#1e3a8a',
+                        background: '#eff6ff',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                      onClick={async () => {
+                        try {
+                          setPhase1Result({ face_shape: 'Oval', confidence: 0.92 });
+                          setPhase2Result({
+                            ipd: { ipd_mm: 63.5, status: 'valid', method: 'iris-calibrated' },
+                            quality: { status: 'valid' },
+                            measurements: { cheekbone_width_mm: 135 },
+                            skin_tone: { skin_tone: 'Medium', undertone: 'Neutral' }
+                          });
+                          const recRes = await axios.post(`${API_BASE}/api/recommendations`, {
+                            face_shape: 'Oval',
+                            face_shape_confidence: 0.92,
+                            ipd_mm: 63.5,
+                            ipd_method: 'iris-calibrated',
+                            skin_tone: 'Medium',
+                            undertone: 'Neutral'
+                          });
+                          if (recRes.data?.recommendations) {
+                            setRecommendations(recRes.data.recommendations);
+                            setShowResults(true);
+                            setSessionState(SMART_GUIDED_STATES.COMPLETE);
+                            setActiveView('scanner');
+                          }
+                        } catch (e) {
+                          console.error('Demo scan error:', e);
+                        }
+                      }}
+                    >
+                      <Zap size={16} />
+                      <span>View Demo Recommendations (Oval Face • 63.5mm IPD)</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -3945,62 +4272,46 @@ function App() {
   }
 
   return (
-    <div className="dashboard">
+    <div className="er-app-shell">
       {renderWelcomeBanner()}
+      {renderCustomerNavbar(true)}
+      <div className="dashboard">
       <div className="scanner-top-nav">
         <button 
           className="btn-back-dashboard"
           onClick={returnToDashboard}
+          style={{ background: '#0f2a56', fontSize: '0.90rem', minHeight: '42px', padding: '0.5rem 1rem' }}
         >
-          ← Back to Face Scan Dashboard
+          <ArrowLeft size={16} />
+          <span>Back to Scan Modes</span>
         </button>
-        <div style={{display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap'}}>
-          {renderLanguageSelector(true)}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
           <span style={{
-            fontSize: '0.9rem',
+            fontSize: '0.84rem',
             fontWeight: 700,
-            padding: '4px 10px',
-            borderRadius: '20px',
-            background: scanMode === 'straight' ? '#e0f2fe' : '#ccfbf1',
-            color: scanMode === 'straight' ? '#0369a1' : '#0f766e'
+            padding: '5px 12px',
+            borderRadius: '999px',
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            color: '#0f2a56'
           }}>
             {scanMode === 'straight' ? 'Frontal Face Scan' : 'Unified Three-View Scan'}
           </span>
-          <span className={`scan-user-pill ${currentUser?.isGuest ? 'guest' : ''}`} style={{fontSize: '0.82rem', padding: '4px 8px'}}>
-            {currentUser?.isGuest ? 'Guest' : (currentUser?.name || currentUser?.email)}
-          </span>
-          <button 
-            className="scan-btn-signout"
-            style={{minHeight: '36px', padding: '0.35rem 0.75rem', fontSize: '0.85rem'}}
-            onClick={handleLogout}
-          >
-            Sign Out
-          </button>
-        </div>
-      </div>
-
-      <header>
-        <div className="logo-section">
-          <h1>EyeReach – Home Testing App</h1>
-          <div className="subtitle">Automatic Three-View Video Capture & Biometric Recommendations</div>
-        </div>
-        <div style={{display: 'flex', alignItems: 'center', gap: '10px'}}>
           <button 
             type="button"
             onClick={() => setDebugHudVisible(prev => !prev)}
             style={{
-              background: debugHudVisible ? 'rgba(2, 132, 199, 0.15)' : 'rgba(100, 116, 139, 0.12)',
-              border: debugHudVisible ? '1px solid #0284c7' : '1px solid rgba(148, 163, 184, 0.3)',
-              color: debugHudVisible ? '#0284c7' : '#64748b',
-              borderRadius: '20px',
-              padding: '4px 12px',
+              background: debugHudVisible ? '#eff6ff' : '#f8fafc',
+              border: debugHudVisible ? '1px solid #3b82f6' : '1px solid #cbd5e1',
+              color: debugHudVisible ? '#1e3a8a' : '#64748b',
+              borderRadius: '999px',
+              padding: '5px 12px',
               fontSize: '0.78rem',
               fontWeight: 700,
               cursor: 'pointer',
               display: 'flex',
               alignItems: 'center',
-              gap: '6px',
-              transition: 'all 0.15s ease'
+              gap: '6px'
             }}
             title="Toggle Live Camera Diagnostic HUD"
           >
@@ -4008,17 +4319,25 @@ function App() {
               width: '8px',
               height: '8px',
               borderRadius: '50%',
-              background: debugHudVisible ? '#0284c7' : '#94a3b8',
-              boxShadow: debugHudVisible ? '0 0 6px #0284c7' : 'none'
+              background: debugHudVisible ? '#2563eb' : '#94a3b8'
             }}></span>
             HUD: {debugHudVisible ? 'ON' : 'OFF'}
           </button>
-          <div className="status-badge">
-            <div className="status-dot"></div>
-            FastAPI Engine Ready
-          </div>
         </div>
-      </header>
+      </div>
+
+      <div className="er-page-header">
+        <div>
+          <h1 className="er-page-title">Biometric Camera Scan &amp; Frame Recommendations</h1>
+          <p className="er-page-desc">
+            Follow the on-screen pose guidance to capture your measurements, then select frames for your cart or home trial.
+          </p>
+        </div>
+        <div className="status-badge">
+          <div className="status-dot"></div>
+          Analysis Engine Ready
+        </div>
+      </div>
 
       <main className="layout-grid">
         
@@ -4153,7 +4472,10 @@ function App() {
                   playsInline 
                   muted 
                   className={`video-element ${flashActive ? 'flash-effect' : ''}`} 
-                  style={{ display: (isSessionActive && stream) ? 'block' : 'none' }}
+                  style={{ 
+                    display: (isSessionActive && stream) ? 'block' : 'none',
+                    transform: cameraFacingMode === 'environment' ? 'none' : 'scaleX(-1)'
+                  }}
                 />
 
                 {/* On-Face Live Biometric Measurement HUD (IPD reticles, calipers, eye-to-ear vectors) */}
@@ -4167,7 +4489,7 @@ function App() {
                     height: '100%',
                     objectFit: 'cover',
                     pointerEvents: 'none',
-                    transform: 'scaleX(-1)',
+                    transform: cameraFacingMode === 'environment' ? 'none' : 'scaleX(-1)',
                     display: (isSessionActive && stream) ? 'block' : 'none',
                     zIndex: 3
                   }}
@@ -4205,7 +4527,7 @@ function App() {
                 )}
 
                 {/* Capture Success Notification Overlay */}
-                {isSessionActive && liveGuidance.main && liveGuidance.main.includes('captured successfully') && (
+                {isSessionActive && ['front_success', 'left_success', 'right_success', 'all_success'].includes(liveGuidance.key) && (
                   <div style={{
                     position: 'absolute',
                     top: '50%',
@@ -4226,6 +4548,62 @@ function App() {
                   }}>
                     <span style={{ fontSize: '1.25rem' }}>✓</span>
                     {liveGuidance.main}
+                  </div>
+                )}
+
+                {/* Quality Issue Alert Overlay & Retake Option */}
+                {isSessionActive && captureQualityError && (
+                  <div style={{
+                    position: 'absolute',
+                    top: '50%',
+                    left: '50%',
+                    transform: 'translate(-50%, -50%)',
+                    background: 'rgba(15, 23, 42, 0.96)',
+                    border: '2px solid #ef4444',
+                    color: '#ffffff',
+                    padding: '20px 24px',
+                    borderRadius: '16px',
+                    maxWidth: '90%',
+                    width: '420px',
+                    zIndex: 25,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    textAlign: 'center',
+                    gap: '12px',
+                    boxShadow: '0 12px 36px rgba(0, 0, 0, 0.6)'
+                  }}>
+                    <AlertTriangle size={36} color="#ef4444" />
+                    <div style={{ fontWeight: 800, fontSize: '1.05rem', color: '#f87171' }}>
+                      {getGuidanceText('quality_issue_title', scanLanguage)}
+                    </div>
+                    <div style={{ fontSize: '0.9rem', color: '#f1f5f9', lineHeight: 1.4 }}>
+                      {captureQualityError.explanation}
+                    </div>
+                    <div style={{ display: 'flex', gap: '10px', marginTop: '6px', width: '100%' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCaptureQualityError(null);
+                          capturedBlobsRef.current = { frontBlobs: [], rightBlob: null, leftBlob: null };
+                          stabilityCountRef.current = 0;
+                          setStabilityProgress(0);
+                          captureSubStateRef.current = CAPTURE_SUBSTATES.WAITING_FOR_POSE;
+                          isCapturingFrameRef.current = false;
+                        }}
+                        className="btn primary"
+                        style={{
+                          flex: 1,
+                          padding: '8px 16px',
+                          fontSize: '0.88rem',
+                          fontWeight: 700,
+                          background: '#ef4444',
+                          borderColor: '#dc2626'
+                        }}
+                      >
+                        ↻ {getGuidanceText('retake_image', scanLanguage)}
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -4401,7 +4779,7 @@ function App() {
                 {showResults && capturedImage && !isSessionActive && sessionState !== AUTO_STATES.PROCESSING && (
                   <img 
                     src={capturedImage} 
-                    style={{width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)'}} 
+                    style={{width: '100%', height: '100%', objectFit: 'cover', transform: cameraFacingMode === 'environment' ? 'none' : 'scaleX(-1)'}} 
                     alt="Captured front view" 
                   />
                 )}
@@ -4427,6 +4805,26 @@ function App() {
                         style={{padding: '0.75rem 1.25rem', fontSize: '0.95rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px'}}
                       >
                         Three-View Scan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={toggleCameraFacingMode}
+                        style={{
+                          padding: '0.75rem 1rem',
+                          fontSize: '0.85rem',
+                          fontWeight: 700,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          background: 'var(--panel-bg)',
+                          color: 'var(--text-main)',
+                          border: '1px solid var(--border)',
+                          borderRadius: '8px',
+                          cursor: 'pointer'
+                        }}
+                        title={getGuidanceText('switch_camera', scanLanguage)}
+                      >
+                        📷 {cameraFacingMode === 'user' ? getGuidanceText('front_camera', scanLanguage) : getGuidanceText('back_camera', scanLanguage)}
                       </button>
                       <button 
                         type="button"
@@ -4481,7 +4879,7 @@ function App() {
               {/* Controls */}
               <div className="controls" style={{marginTop: '0.75rem'}}>
                 {isSessionActive ? (
-                  <div style={{display: 'flex', gap: '8px', width: '100%', alignItems: 'center'}}>
+                  <div style={{display: 'flex', gap: '8px', width: '100%', alignItems: 'center', flexWrap: 'wrap'}}>
                     <button onClick={cancelAnalysis} className="btn secondary" style={{flex: 1}}>
                       Cancel Scan
                     </button>
@@ -4490,6 +4888,27 @@ function App() {
                         Analyze Straight Face Now
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={toggleCameraFacingMode}
+                      className="hud-visibility-toggle"
+                      style={{
+                        padding: '0.5rem 0.85rem',
+                        background: 'rgba(15, 23, 42, 0.05)',
+                        color: 'var(--text-main)',
+                        border: '1px solid var(--border)',
+                        fontWeight: 700,
+                        borderRadius: '6px',
+                        cursor: 'pointer',
+                        fontSize: '0.8rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}
+                      title={getGuidanceText('switch_camera', scanLanguage)}
+                    >
+                      📷 {cameraFacingMode === 'user' ? getGuidanceText('front_camera', scanLanguage) : getGuidanceText('back_camera', scanLanguage)}
+                    </button>
                     <button 
                       type="button"
                       onClick={() => setDebugHudVisible(!debugHudVisible)} 
@@ -4514,13 +4933,34 @@ function App() {
                 ) : showResults ? (
                   <div style={{display: 'flex', gap: '8px', width: '100%', flexWrap: 'wrap', alignItems: 'center'}}>
                     <button onClick={() => startAutomaticAnalysis(scanMode === 'straight')} className="btn primary" style={{flex: 1, minHeight: '44px'}}>
-                      <RefreshCw size={16} style={{marginRight: '6px'}} /> {scanMode === 'straight' ? 'Retake Straight Face' : 'Retake Face Scan'}
+                      <RefreshCw size={16} style={{marginRight: '6px'}} /> {scanMode === 'straight' ? getGuidanceText('retake_front', scanLanguage) : getGuidanceText('restart_scan', scanLanguage)}
                     </button>
                     {scanMode === 'straight' && (
                       <button onClick={startThreeViewReusingFront} className="btn secondary" style={{flex: 1, minHeight: '44px', background: '#0d9488', color: '#fff', borderColor: '#0f766e', fontWeight: 600}}>
                         ⚡ Upgrade to 3-View
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={toggleCameraFacingMode}
+                      className="hud-visibility-toggle"
+                      style={{
+                        padding: '0.5rem 0.85rem',
+                        background: 'rgba(15, 23, 42, 0.05)',
+                        color: 'var(--text-main)',
+                        border: '1px solid var(--border)',
+                        fontWeight: 700,
+                        borderRadius: '6px',
+                        cursor: 'pointer',
+                        fontSize: '0.8rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}
+                      title={getGuidanceText('switch_camera', scanLanguage)}
+                    >
+                      📷 {cameraFacingMode === 'user' ? getGuidanceText('front_camera', scanLanguage) : getGuidanceText('back_camera', scanLanguage)}
+                    </button>
                     <button 
                       type="button"
                       onClick={() => setDebugHudVisible(!debugHudVisible)} 
@@ -4554,6 +4994,7 @@ function App() {
                         onChange={(e) => {
                           const file = e.target.files?.[0];
                           if (file) {
+                            setCaptureQualityError(null);
                             const url = URL.createObjectURL(file);
                             setCapturedImage(url);
                             capturedBlobsRef.current.frontBlobs = [file];
@@ -4578,14 +5019,23 @@ function App() {
             {showResults && phase2Result && phase2Result.quality && phase2Result.quality.status === 'invalid' ? (
               <div className="panel quality-error">
                 <AlertTriangle size={48} color="#f87171" style={{ margin: '0 auto 1rem' }} />
-                <h3>IMAGE QUALITY ISSUE</h3>
-                <p style={{marginBottom: '1rem'}}>Please adjust your position and try again.</p>
+                <h3>{getGuidanceText('quality_issue_title', scanLanguage)}</h3>
+                <p style={{marginBottom: '1rem'}}>{getGuidanceText('quality_issue_subtitle', scanLanguage)}</p>
                 <ul style={{textAlign: 'left', display: 'inline-block', color: 'var(--error)', marginBottom: '2rem'}}>
-                  {phase2Result.quality.reasons.map((r, i) => <li key={i}>• {getQualityMessage(r)}</li>)}
+                  {phase2Result.quality.reasons.map((r, i) => <li key={i}>• {getQualityMessage(r, scanLanguage)}</li>)}
                 </ul>
                 <br/>
-                <button onClick={startAutomaticAnalysis} className="btn primary" style={{width: '240px', margin: '0 auto'}}>
-                  Restart Face Scan
+                <button 
+                  onClick={() => {
+                    setPhase2Result(null);
+                    setShowResults(false);
+                    setCaptureQualityError(null);
+                    startAutomaticAnalysis(scanMode === 'straight');
+                  }} 
+                  className="btn primary" 
+                  style={{width: '260px', margin: '0 auto'}}
+                >
+                  ↻ {getGuidanceText('retake_image', scanLanguage)}
                 </button>
               </div>
             ) : showResults ? (
@@ -4939,7 +5389,7 @@ function App() {
                       className="btn-retake-profile"
                       onClick={() => startAutomaticAnalysis(scanMode === 'straight')}
                     >
-                      ↻ Retake Front View
+                      ↻ {getGuidanceText('retake_front', scanLanguage)}
                     </button>
                   </div>
                 </div>
@@ -5111,7 +5561,7 @@ function App() {
                         className="btn-retake-profile"
                         onClick={() => startSingleSideCapture('left')}
                       >
-                        ↻ Retake Left Profile
+                        ↻ {getGuidanceText('retake_left', scanLanguage)}
                       </button>
                     </div>
                   )}
@@ -5289,7 +5739,7 @@ function App() {
                         className="btn-retake-profile"
                         onClick={() => startSingleSideCapture('right')}
                       >
-                        ↻ Retake Right Profile
+                        ↻ {getGuidanceText('retake_right', scanLanguage)}
                       </button>
                     </div>
                   )}
@@ -5750,12 +6200,12 @@ function App() {
                         display: 'flex',
                         flexDirection: 'column',
                         background: '#ffffff',
-                        borderRadius: '12px',
+                        borderRadius: '14px',
                         border: isFrameSelected
-                          ? '2.5px solid #059669'
-                          : (isTop ? '2px solid #10b981' : '1px solid var(--border)'),
+                          ? '2px solid #2563eb'
+                          : (isTop ? '1.5px solid #93c5fd' : '1px solid #e2e8f0'),
                         padding: '1rem',
-                        boxShadow: isTop ? '0 4px 14px rgba(16, 185, 129, 0.15)' : '0 2px 8px rgba(0,0,0,0.04)',
+                        boxShadow: isFrameSelected ? '0 4px 14px rgba(37, 99, 235, 0.14)' : '0 2px 6px rgba(15, 23, 42, 0.04)',
                         position: 'relative'
                       }}
                     >
@@ -5765,16 +6215,20 @@ function App() {
                           position: 'absolute',
                           top: '-10px',
                           left: '12px',
-                          backgroundColor: '#059669',
+                          backgroundColor: '#0f2a56',
                           color: '#ffffff',
                           fontSize: '0.70rem',
                           fontWeight: 800,
-                          padding: '2px 8px',
+                          padding: '3px 10px',
                           borderRadius: '999px',
-                          letterSpacing: '0.04em',
-                          boxShadow: '0 2px 6px rgba(5, 150, 105, 0.3)'
+                          letterSpacing: '0.03em',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          boxShadow: '0 2px 6px rgba(15, 42, 86, 0.22)'
                         }}>
-                          ⭐ Top 5 AI Pick #{rankIndex != null ? rankIndex + 1 : frame.rank || 1}
+                          <Star size={11} fill="#93c5fd" color="#93c5fd" />
+                          <span>Top AI Pick #{rankIndex != null ? rankIndex + 1 : frame.rank || 1}</span>
                         </div>
                       )}
 
@@ -5808,7 +6262,7 @@ function App() {
                         </h4>
 
                         <div style={{ marginBottom: '0.5rem', display: 'flex', alignItems: 'baseline', gap: '6px' }}>
-                          <span style={{ fontSize: '1.15rem', fontWeight: 800, color: hasPrice ? '#0d7665' : '#64748b' }}>
+                          <span style={{ fontSize: '1.15rem', fontWeight: 800, color: hasPrice ? '#0f2a56' : '#64748b' }}>
                             {hasPrice ? `₹${frame.price}` : 'Price unlisted'}
                           </span>
                           <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
@@ -5818,17 +6272,17 @@ function App() {
 
                         {/* Badges Row */}
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '0.75rem' }}>
-                          <span style={{ fontSize: '0.74rem', fontWeight: 600, padding: '2px 8px', borderRadius: '4px', background: sizeBadge.bg, color: sizeBadge.color }}>
-                            📏 {sizeBadge.label}
+                          <span style={{ fontSize: '0.74rem', fontWeight: 600, padding: '2px 8px', borderRadius: '6px', background: sizeBadge.bg, color: sizeBadge.color }}>
+                            {sizeBadge.label}
                           </span>
-                          <span style={{ fontSize: '0.74rem', fontWeight: 600, padding: '2px 8px', borderRadius: '4px', background: budgetBadge.bg, color: budgetBadge.color }}>
-                            🏷️ {budgetBadge.label}
+                          <span style={{ fontSize: '0.74rem', fontWeight: 600, padding: '2px 8px', borderRadius: '6px', background: budgetBadge.bg, color: budgetBadge.color }}>
+                            {budgetBadge.label}
                           </span>
-                          <span style={{ fontSize: '0.74rem', fontWeight: 700, padding: '2px 8px', borderRadius: '4px', background: isTop ? '#dcfce7' : '#dbeafe', color: isTop ? '#15803d' : '#1d4ed8' }}>
-                            ✨ {styleScore}% Match
+                          <span style={{ fontSize: '0.74rem', fontWeight: 700, padding: '2px 8px', borderRadius: '6px', background: '#eff6ff', color: '#1e3a8a', border: '1px solid #bfdbfe' }}>
+                            {styleScore}% Match
                           </span>
-                          <span style={{ fontSize: '0.74rem', fontWeight: 700, padding: '2px 8px', borderRadius: '4px', background: fitBadge.bg, color: fitBadge.color }}>
-                            🎯 {fitBadge.label}
+                          <span style={{ fontSize: '0.74rem', fontWeight: 700, padding: '2px 8px', borderRadius: '6px', background: fitBadge.bg, color: fitBadge.color }}>
+                            {fitBadge.label}
                           </span>
                         </div>
 
@@ -5891,7 +6345,7 @@ function App() {
                         </div>
                       </div>
 
-                      {/* Select for Home Visit Button (Requirement 5 & 6) */}
+                      {/* Select for Home Visit Button */}
                       <button
                         type="button"
                         onClick={() => handleToggleScanFrameSelection(frame)}
@@ -5899,10 +6353,10 @@ function App() {
                           width: '100%',
                           padding: '0.55rem 0.85rem',
                           marginBottom: '0.45rem',
-                          borderRadius: '8px',
-                          border: isFrameSelected ? '2px solid #059669' : '1px solid #cbd5e1',
-                          backgroundColor: isFrameSelected ? '#ecfdf5' : '#ffffff',
-                          color: isFrameSelected ? '#065f46' : '#334155',
+                          borderRadius: '10px',
+                          border: isFrameSelected ? '2px solid #2563eb' : '1px solid #cbd5e1',
+                          backgroundColor: isFrameSelected ? '#eff6ff' : '#ffffff',
+                          color: isFrameSelected ? '#0f2a56' : '#334155',
                           fontSize: '0.82rem',
                           fontWeight: 700,
                           cursor: 'pointer',
@@ -5913,8 +6367,8 @@ function App() {
                           transition: 'all 0.15s ease'
                         }}
                       >
-                        {isFrameSelected ? <CheckCircle2 size={16} color="#059669" /> : <Glasses size={16} />}
-                        <span>{isFrameSelected ? '✓ Selected for Home Trial' : '+ Select for Home Trial'}</span>
+                        {isFrameSelected ? <CheckCircle2 size={16} color="#2563eb" /> : <Glasses size={16} />}
+                        <span>{isFrameSelected ? 'Selected for Trial / Cart' : 'Select Frame'}</span>
                       </button>
 
                       {/* Try On Button */}
@@ -5923,18 +6377,17 @@ function App() {
                         style={{
                           width: '100%', 
                           padding: '0.65rem 1rem', 
-                          fontSize: '0.90rem', 
+                          fontSize: '0.88rem', 
                           fontWeight: 700,
-                          backgroundColor: '#0d7665',
+                          backgroundColor: '#0f2a56',
                           color: '#ffffff',
                           border: 'none',
-                          borderRadius: '8px',
+                          borderRadius: '10px',
                           cursor: 'pointer',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
                           gap: '6px',
-                          boxShadow: '0 2px 6px rgba(13, 118, 101, 0.2)',
                           transition: 'background 0.15s ease'
                         }}
                         onClick={() => { 
@@ -5943,7 +6396,8 @@ function App() {
                           setShowTryOn(true); 
                         }}
                       >
-                        <span>👓</span> Try On
+                        <Camera size={15} />
+                        <span>Virtual Try-On</span>
                       </button>
 
                       {savedFitReports[frame.id] && (
@@ -5971,23 +6425,24 @@ function App() {
                     <div style={{ marginBottom: '1.25rem', marginTop: '0.5rem' }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
                         <div>
-                          <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: '#064e3b', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span>⭐ Top 5 AI Clinical Recommendations</span>
+                          <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: '#0f2a56', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <Sparkles size={18} color="#2563eb" />
+                            <span>Top 5 Recommended Frames</span>
                           </h3>
-                          <p style={{ margin: '3px 0 0', fontSize: '0.82rem', color: '#64748b' }}>
-                            Highest ranked frames matched precisely to your {phase1Result?.face_shape || ''} face shape and {phase2Result?.ipd?.ipd_mm?.toFixed(1) || ''} mm IPD.
+                          <p style={{ margin: '3px 0 0', fontSize: '0.84rem', color: '#64748b' }}>
+                            Highest ranked frames matched to your {phase1Result?.face_shape || ''} face shape and {phase2Result?.ipd?.ipd_mm?.toFixed(1) || ''} mm IPD.
                           </p>
                         </div>
                         <span style={{
-                          backgroundColor: '#ecfdf5',
-                          color: '#065f46',
-                          border: '1px solid #a7f3d0',
+                          backgroundColor: '#eff6ff',
+                          color: '#0f2a56',
+                          border: '1px solid #bfdbfe',
                           padding: '4px 12px',
                           borderRadius: '999px',
                           fontSize: '0.78rem',
                           fontWeight: 800
                         }}>
-                          Top 5 Recommended
+                          Top 5 AI Matches
                         </span>
                       </div>
                     </div>
@@ -6028,33 +6483,35 @@ function App() {
                       </>
                     )}
 
-                    {/* Pinned Sticky Bar for Doorstep Frame Selection */}
+                    {/* Pinned Sticky Bar for Selected Frames */}
                     <div style={{
                       position: 'sticky',
                       bottom: '1rem',
                       zIndex: 50,
-                      backgroundColor: '#064e3b',
+                      backgroundColor: '#0f2a56',
                       color: '#ffffff',
-                      padding: '0.9rem 1.4rem',
+                      padding: '0.95rem 1.4rem',
                       borderRadius: '14px',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      boxShadow: '0 8px 24px rgba(6, 78, 59, 0.35)',
+                      boxShadow: '0 10px 28px rgba(15, 42, 86, 0.28)',
                       flexWrap: 'wrap',
                       gap: '12px',
                       marginTop: '2rem'
                     }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <Glasses size={26} color="#a7f3d0" />
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                        <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'rgba(59, 130, 246, 0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                          <Glasses size={22} color="#93c5fd" />
+                        </div>
                         <div>
                           <div style={{ fontWeight: 800, fontSize: '0.98rem' }}>
-                            Doorstep Frame Trial: {selectedScanFrames.length} / 10 Frames Selected
+                            Selected Frames: {selectedScanFrames.length} / 10
                           </div>
-                          <div style={{ fontSize: '0.74rem', color: '#a7f3d0' }}>
+                          <div style={{ fontSize: '0.76rem', color: '#dbeafe' }}>
                             {selectedScanFrames.length === 0
-                              ? 'Select at least 1 frame (min 1, max 10) to book home visit'
-                              : 'Our optometrist will carry these exact spectacle frames to your home'}
+                              ? 'Select 1 to 10 frames above to review and add to your cart'
+                              : 'Ready to choose eye testing preferences and add all selected frames to your cart'}
                           </div>
                         </div>
                       </div>
@@ -6065,12 +6522,12 @@ function App() {
                             type="button"
                             onClick={() => setSelectedScanFrames([])}
                             style={{
-                              padding: '7px 12px',
-                              borderRadius: '6px',
-                              backgroundColor: 'rgba(255,255,255,0.12)',
+                              padding: '8px 12px',
+                              borderRadius: '8px',
+                              backgroundColor: 'rgba(255,255,255,0.14)',
                               border: 'none',
                               color: '#ffffff',
-                              fontSize: '0.76rem',
+                              fontSize: '0.78rem',
                               fontWeight: 600,
                               cursor: 'pointer'
                             }}
@@ -6082,38 +6539,23 @@ function App() {
                         <button
                           type="button"
                           disabled={selectedScanFrames.length === 0 || selectedScanFrames.length > 10}
-                          onClick={() => {
-                            setHomeVisitSelectedFrames(selectedScanFrames.map(f => ({
-                              product_id: f.id,
-                              id: f.id,
-                              name: f.name,
-                              brand: f.brand,
-                              shape: f.shape || f.category,
-                              color: f.color,
-                              price: f.price,
-                              front_image: f.image || f.front_image,
-                              lens_width_mm: f.lens_width_mm,
-                              bridge_width_mm: f.bridge_width_mm,
-                              temple_length_mm: f.temple_length_mm
-                            })));
-                            setActiveView('appointment');
-                          }}
+                          onClick={() => setShowFrameSelectionModal(true)}
                           style={{
                             display: 'flex',
                             alignItems: 'center',
                             gap: '8px',
                             padding: '10px 18px',
-                            borderRadius: '8px',
+                            borderRadius: '10px',
                             border: 'none',
-                            backgroundColor: (selectedScanFrames.length >= 1 && selectedScanFrames.length <= 10) ? '#10b981' : '#64748b',
+                            backgroundColor: (selectedScanFrames.length >= 1 && selectedScanFrames.length <= 10) ? '#2563eb' : '#64748b',
                             color: '#ffffff',
                             fontSize: '0.90rem',
                             fontWeight: 800,
                             cursor: (selectedScanFrames.length >= 1 && selectedScanFrames.length <= 10) ? 'pointer' : 'not-allowed',
-                            boxShadow: '0 2px 8px rgba(16, 185, 129, 0.3)'
+                            boxShadow: '0 2px 10px rgba(37, 99, 235, 0.35)'
                           }}
                         >
-                          <span>Proceed to Home Visit Booking ({selectedScanFrames.length} frames)</span>
+                          <span>Review &amp; Confirm Selected Frames ({selectedScanFrames.length})</span>
                           <ArrowRight size={18} />
                         </button>
                       </div>
@@ -6421,7 +6863,27 @@ function App() {
           </div>
         )}
 
+        {/* FRAME SELECTION & EYE TEST INQUIRY WORKFLOW MODAL */}
+        <FrameSelectionWorkflowModal
+          isOpen={showFrameSelectionModal}
+          onClose={() => setShowFrameSelectionModal(false)}
+          selectedFrames={selectedScanFrames}
+          onUpdateSelectedFrames={(updated) => setSelectedScanFrames(updated)}
+          faceShape={phase1Result?.face_shape || 'Detected'}
+          ipdMm={phase2Result?.ipd?.ipd_mm}
+          customerUser={currentUser}
+          onViewCart={() => {
+            setShowFrameSelectionModal(false);
+            setOpenCartOnCatalog(true);
+            setActiveView('catalog');
+          }}
+          onAddedToCart={() => {
+            // Cart items added
+          }}
+        />
+
       </main>
+      </div>
     </div>
   );
 }

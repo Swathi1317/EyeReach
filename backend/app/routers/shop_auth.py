@@ -24,34 +24,33 @@ def create_access_token(data: dict) -> str:
 
 def get_current_shop(authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Shop:
     if not authorization:
-        # Fallback to default demo shop 1 for seamless development & demo convenience
-        shop = db.query(Shop).first()
-        if shop:
-            shop._caller_role = "shop_owner"
-            shop._optometrist_id = None
-            return shop
-        raise HTTPException(status_code=401, detail="Shop authentication required.")
+        raise HTTPException(
+            status_code=401,
+            detail="Shop authentication required: Missing Authorization header. Please log in with your Optical Shop account."
+        )
     
     token = authorization.replace("Bearer ", "").strip()
+    if not token:
+        raise HTTPException(
+            status_code=401,
+            detail="Shop authentication required: Missing Bearer token. Please log in with your Optical Shop account."
+        )
+
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         shop_id = payload.get("shop_id")
         if not shop_id:
-            raise HTTPException(status_code=401, detail="Invalid token payload.")
+            raise HTTPException(status_code=401, detail="Invalid authentication token: Missing shop context. Please log in again.")
         shop = db.query(Shop).filter(Shop.id == shop_id).first()
         if not shop:
-            raise HTTPException(status_code=404, detail="Shop not found.")
+            raise HTTPException(status_code=404, detail=f"Optical Shop ID {shop_id} not found in database. Please log in with a valid account.")
         shop._caller_role = payload.get("role", "shop_owner")
         shop._optometrist_id = payload.get("optometrist_id")
         return shop
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Optical shop session has expired. Please log in again.")
     except jwt.PyJWTError:
-        # If token is invalid or expired, fallback to first shop for demo resilience
-        shop = db.query(Shop).first()
-        if shop:
-            shop._caller_role = "shop_owner"
-            shop._optometrist_id = None
-            return shop
-        raise HTTPException(status_code=401, detail="Invalid or expired token.")
+        raise HTTPException(status_code=401, detail="Invalid or unverified shop authentication token. Please log in with your Optical Shop account.")
 
 class ShopRegisterRequest(BaseModel):
     owner_name: str
@@ -163,8 +162,10 @@ def login_shop(req: ShopLoginRequest, db: Session = Depends(get_db)):
         if optometrist.password_hash != hash_password(req.password):
             raise HTTPException(status_code=401, detail="Incorrect password. Please try again.")
 
-        associated_shop = optometrist.shop or (db.query(Shop).filter(Shop.id == optometrist.shop_id).first() if optometrist.shop_id else db.query(Shop).first())
-        shop_id = associated_shop.id if associated_shop else 1
+        associated_shop = optometrist.shop or (db.query(Shop).filter(Shop.id == optometrist.shop_id).first() if optometrist.shop_id else None)
+        if not associated_shop:
+            raise HTTPException(status_code=400, detail="Optometrist account is not associated with any registered Optical Shop.")
+        shop_id = associated_shop.id
 
         token = create_access_token({
             "shop_id": shop_id,

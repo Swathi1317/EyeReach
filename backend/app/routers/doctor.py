@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from typing import Optional, List
 from sqlalchemy.orm import Session
 from ..db.database import get_db
-from ..db.models import Doctor, Appointment, Shop, Product
+from ..db.models import Doctor, Appointment, Shop, Product, CustomerRequirement
 
 router = APIRouter(prefix="/api/doctor", tags=["Doctor & Optometrist Portal"])
 
@@ -164,6 +164,14 @@ def list_doctor_appointments(
             "status": a.status,
             "doctor_notes": a.doctor_notes,
             "created_at": a.created_at.strftime("%d %b %Y, %I:%M %p") if a.created_at else "",
+            # Process 6 fields
+            "has_prescription": a.has_prescription,
+            "prescription_file_url": a.prescription_file,
+            "prescription_data": json.loads(a.prescription_data_json) if a.prescription_data_json else None,
+            "raw_ocr": json.loads(a.raw_ocr_json) if a.raw_ocr_json else None,
+            "verification_status": a.verification_status or ("Awaiting Optometrist Verification" if a.has_prescription else None),
+            "verified_by_doctor_name": a.verified_by_doctor_name,
+            "verified_at": a.verified_at.strftime("%d %b %Y, %I:%M %p") if a.verified_at else None,
             # Selected Spectacle Frames to bring for Home Visit
             "selected_frames": selected_frames,
             "selected_frames_count": len(selected_frames),
@@ -224,6 +232,14 @@ def get_doctor_appointment_detail(
             "status": appt.status,
             "doctor_notes": appt.doctor_notes,
             "created_at": appt.created_at.strftime("%d %b %Y, %I:%M %p") if appt.created_at else "",
+            # Process 6 fields
+            "has_prescription": appt.has_prescription,
+            "prescription_file_url": appt.prescription_file,
+            "prescription_data": json.loads(appt.prescription_data_json) if appt.prescription_data_json else None,
+            "raw_ocr": json.loads(appt.raw_ocr_json) if appt.raw_ocr_json else None,
+            "verification_status": appt.verification_status or ("Awaiting Optometrist Verification" if appt.has_prescription else None),
+            "verified_by_doctor_name": appt.verified_by_doctor_name,
+            "verified_at": appt.verified_at.strftime("%d %b %Y, %I:%M %p") if appt.verified_at else None,
             "selected_frames": selected_frames,
             "selected_frames_count": len(selected_frames),
             "biometrics": {
@@ -287,4 +303,140 @@ def update_appointment_status(
         "appointment_id": appt.appointment_id,
         "new_status": appt.status,
         "doctor_notes": appt.doctor_notes
+    }
+
+def get_current_doctor_strict(
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db)
+) -> Doctor:
+    """
+    Strict optometrist authentication dependency.
+    Does NOT fall back to default doctors. Raises 401 if missing/invalid, and 403 if called by a non-doctor.
+    """
+    if not authorization:
+        raise HTTPException(status_code=401, detail="Optometrist authentication required: Missing Authorization header.")
+
+    token = authorization.replace("Bearer ", "").strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Optometrist authentication required: Empty Bearer token.")
+
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        doctor_id = payload.get("doctor_id") or payload.get("optometrist_id")
+        role = payload.get("role", "")
+        shop_id = payload.get("shop_id")
+        customer_id = payload.get("customer_id")
+        if role == "shop_owner" or (shop_id and not doctor_id):
+            raise HTTPException(status_code=403, detail="Forbidden: Shop Owners cannot perform clinical optometrist verifications.")
+        if role == "customer" or (customer_id and not doctor_id):
+            raise HTTPException(status_code=403, detail="Forbidden: Customers cannot perform clinical optometrist verifications.")
+        if not doctor_id:
+            raise HTTPException(status_code=401, detail="Invalid doctor token payload: Missing doctor identity.")
+        doc = db.query(Doctor).filter(Doctor.id == doctor_id, Doctor.is_active == True).first()
+        if not doc:
+            raise HTTPException(status_code=404, detail="Doctor account not found or deactivated.")
+        return doc
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid or expired optometrist authentication token.")
+
+class PrescriptionVerificationRequest(BaseModel):
+    status: str # "Verified by Optometrist" or "Rejected / Correction Required"
+    notes: Optional[str] = None
+
+@router.put("/appointments/{id}/verify-prescription")
+def verify_appointment_prescription(
+    id: int,
+    req: PrescriptionVerificationRequest,
+    current_doctor: Doctor = Depends(get_current_doctor_strict),
+    db: Session = Depends(get_db)
+):
+    """
+    Optometrist clinical verification of appointment prescription.
+    Enforces that only an authorized optometrist assigned to this appointment can verify.
+    Shop owners and AI/OCR are strictly forbidden from clinically verifying.
+    """
+    appt = db.query(Appointment).filter(Appointment.id == id).first()
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+
+    if not appt.doctor_id or appt.doctor_id != current_doctor.id:
+        raise HTTPException(status_code=403, detail="Forbidden: You are not the assigned optometrist for this appointment.")
+
+    if appt.shop_id and current_doctor.shop_id and current_doctor.shop_id != appt.shop_id:
+        raise HTTPException(status_code=403, detail="Forbidden: Optometrist does not belong to the optical store handling this appointment.")
+
+    valid_statuses = ["Verified by Optometrist", "Rejected / Correction Required", "Awaiting Optometrist Verification"]
+    if req.status not in valid_statuses:
+        raise HTTPException(status_code=400, detail=f"Invalid status '{req.status}'. Must be one of: {valid_statuses}")
+
+    appt.verification_status = req.status
+    appt.verified_by_doctor_id = current_doctor.id
+    appt.verified_by_doctor_name = current_doctor.name
+    appt.verified_at = datetime.datetime.utcnow()
+    if req.notes:
+        appt.doctor_notes = ((appt.doctor_notes or "") + f"\n[Optometrist Verification]: {req.notes}").strip()
+
+    db.commit()
+    db.refresh(appt)
+
+    return {
+        "status": "success",
+        "message": f"Prescription has been clinically marked as '{req.status}' by Optometrist {current_doctor.name}.",
+        "verification_status": appt.verification_status,
+        "verified_by_doctor_name": current_doctor.name,
+        "verified_at": appt.verified_at.strftime("%Y-%m-%d %H:%M:%S"),
+        "doctor_notes": req.notes
+    }
+
+@router.put("/prescriptions/{requirement_id}/verify")
+def verify_requirement_prescription(
+    requirement_id: int,
+    req: PrescriptionVerificationRequest,
+    current_doctor: Doctor = Depends(get_current_doctor_strict),
+    db: Session = Depends(get_db)
+):
+    """Optometrist clinical verification of customer requirement prescription."""
+    r = db.query(CustomerRequirement).filter(CustomerRequirement.id == requirement_id).first()
+    if not r:
+        raise HTTPException(status_code=404, detail="Customer requirement not found.")
+
+    if r.target_shop_id and current_doctor.shop_id and current_doctor.shop_id != r.target_shop_id:
+        raise HTTPException(status_code=403, detail="Forbidden: Optometrist does not belong to the optical store handling this requirement.")
+
+    appt = None
+    if r.prescription_file_url:
+        safe_rx = r.prescription_file_url.split("/")[-1]
+        appt = db.query(Appointment).filter(Appointment.prescription_file.like(f"%{safe_rx}%")).first()
+
+    if not appt or not appt.doctor_id or appt.doctor_id != current_doctor.id:
+        raise HTTPException(status_code=403, detail="Forbidden: You are not the assigned optometrist for this requirement prescription.")
+
+    valid_statuses = ["Verified by Optometrist", "Rejected / Correction Required", "Awaiting Optometrist Verification"]
+    if req.status not in valid_statuses:
+        raise HTTPException(status_code=400, detail=f"Invalid status '{req.status}'. Must be one of: {valid_statuses}")
+
+    r.verification_status = req.status
+    r.verified_by_doctor_id = current_doctor.id
+    r.verified_by_doctor_name = current_doctor.name
+    r.verified_at = datetime.datetime.utcnow()
+    r.doctor_verification_notes = req.notes
+
+    if appt:
+        appt.verification_status = req.status
+        appt.verified_by_doctor_id = current_doctor.id
+        appt.verified_by_doctor_name = current_doctor.name
+        appt.verified_at = r.verified_at
+        if req.notes:
+            appt.doctor_notes = ((appt.doctor_notes or "") + f"\n[Optometrist Verification]: {req.notes}").strip()
+
+    db.commit()
+    db.refresh(r)
+
+    return {
+        "status": "success",
+        "message": f"Prescription requirement #{r.id} clinically marked as '{req.status}' by Optometrist {current_doctor.name}.",
+        "verification_status": r.verification_status,
+        "verified_by_doctor_name": current_doctor.name,
+        "verified_at": r.verified_at.strftime("%Y-%m-%d %H:%M:%S"),
+        "doctor_notes": req.notes
     }

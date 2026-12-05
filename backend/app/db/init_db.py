@@ -2,7 +2,7 @@ import hashlib
 import os
 from sqlalchemy import text
 from .database import engine, Base, SessionLocal
-from .models import Shop, Customer, Product, Order, Appointment, CustomerFramePick, Doctor, FrameView, CartItem, CustomerNotification
+from .models import Shop, Customer, Product, Order, Appointment, CustomerFramePick, Doctor, FrameView, CartItem, CustomerNotification, AppointmentReceipt, PaymentReceipt, LensProduct, CustomerRequirement
 
 def hash_password(password: str) -> str:
     return hashlib.sha256(password.encode("utf-8")).hexdigest()
@@ -38,6 +38,16 @@ def ensure_schema_migrations():
                     conn.execute(text("ALTER TABLE appointments ADD COLUMN rejection_reason TEXT;"))
                 if "visit_status" not in cols:
                     conn.execute(text("ALTER TABLE appointments ADD COLUMN visit_status VARCHAR(50) DEFAULT 'Pending';"))
+                if "payment_status" not in cols:
+                    conn.execute(text("ALTER TABLE appointments ADD COLUMN payment_status VARCHAR(50) DEFAULT 'Pending';"))
+                if "payment_method" not in cols:
+                    conn.execute(text("ALTER TABLE appointments ADD COLUMN payment_method VARCHAR(50) DEFAULT 'Cash on Visit';"))
+                if "consultation_fee" not in cols:
+                    conn.execute(text("ALTER TABLE appointments ADD COLUMN consultation_fee FLOAT DEFAULT 250.0;"))
+                if "paid_at" not in cols:
+                    conn.execute(text("ALTER TABLE appointments ADD COLUMN paid_at DATETIME;"))
+                if "transaction_id" not in cols:
+                    conn.execute(text("ALTER TABLE appointments ADD COLUMN transaction_id VARCHAR(100);"))
 
                 # 2. Products migrations
                 p_res = conn.execute(text("PRAGMA table_info(products);")).fetchall()
@@ -72,6 +82,14 @@ def ensure_schema_migrations():
                     conn.execute(text("ALTER TABLE orders ADD COLUMN is_vision_test_required BOOLEAN DEFAULT 0;"))
                 if "rejection_reason" not in o_cols:
                     conn.execute(text("ALTER TABLE orders ADD COLUMN rejection_reason TEXT;"))
+                if "payment_status" not in o_cols:
+                    conn.execute(text("ALTER TABLE orders ADD COLUMN payment_status VARCHAR(50) DEFAULT 'Pending';"))
+                if "payment_method" not in o_cols:
+                    conn.execute(text("ALTER TABLE orders ADD COLUMN payment_method VARCHAR(50) DEFAULT 'Cash on Delivery';"))
+                if "transaction_id" not in o_cols:
+                    conn.execute(text("ALTER TABLE orders ADD COLUMN transaction_id VARCHAR(100);"))
+                if "paid_at" not in o_cols:
+                    conn.execute(text("ALTER TABLE orders ADD COLUMN paid_at DATETIME;"))
 
                 # 5. Doctors migrations
                 d_res = conn.execute(text("PRAGMA table_info(doctors);")).fetchall()
@@ -292,6 +310,101 @@ def seed_customer_frame_preferences(db):
         db.rollback()
         print(f"Error seeding customer frame preferences: {e}")
 
+def seed_optical_lens_catalogue(db):
+    """Seed standard lens catalogue products for optical shops if none exist."""
+    try:
+        count = db.query(LensProduct).count()
+        if count > 0:
+            return
+
+        shops = db.query(Shop).all()
+        if not shops:
+            return
+
+        standard_lenses = [
+            {
+                "lens_code": "LENS-SV-CLR",
+                "name": "Standard Single-Vision Clear Lenses",
+                "lens_type": "single_vision",
+                "coating": "Anti-Reflective, Anti-Scratch, UV400",
+                "price": 600.0,
+                "stock_quantity": 60,
+                "description": "High-clarity single vision lenses for all-day daily wear with scratch protection.",
+                "suitability": "Regular power correction for single focal distance (distance or near)."
+            },
+            {
+                "lens_code": "LENS-BLU-COMP",
+                "name": "Blue-Light Filtering Computer Lenses",
+                "lens_type": "computer",
+                "coating": "Blue-Cut Optical Filter, Anti-Reflective, UV400",
+                "price": 1200.0,
+                "stock_quantity": 45,
+                "description": "Premium blue-light blocking lenses designed to shield eyes from digital screens, laptops, and mobiles.",
+                "suitability": "Ideal for professionals, students, and gamers spending 4+ hours on screens daily."
+            },
+            {
+                "lens_code": "LENS-RD-CLR",
+                "name": "Anti-Scratch Precision Reading Lenses",
+                "lens_type": "reading",
+                "coating": "Hard Anti-Scratch Coat, Dust-Repellent",
+                "price": 500.0,
+                "stock_quantity": 40,
+                "description": "Lightweight precision reading lenses for books, tablets, and close-up detail work.",
+                "suitability": "Near vision reading and detailed craft work."
+            },
+            {
+                "lens_code": "LENS-PROG-DIGI",
+                "name": "Digital Freeform Progressive Lenses",
+                "lens_type": "progressive",
+                "coating": "Anti-Reflective, Hydrophobic, Easy-Clean, UV400",
+                "price": 2800.0,
+                "stock_quantity": 25,
+                "description": "Seamless multi-focal progressive lenses offering smooth transition between distance, intermediate, and near vision without visible lines.",
+                "suitability": "Presbyopia, multi-distance vision needs, active professionals requiring seamless distance and reading."
+            },
+            {
+                "lens_code": "LENS-PHOTO-SMRT",
+                "name": "Photochromic Smart Transition Lenses",
+                "lens_type": "photochromic",
+                "coating": "UV-Responsive Rapid Darkening, Anti-Reflective, UV400",
+                "price": 2200.0,
+                "stock_quantity": 30,
+                "description": "Intelligent light-adaptive lenses that remain clear indoors and darken automatically when exposed to outdoor sunlight.",
+                "suitability": "Outdoor and indoor versatility, dual light protection, sun sensitive eyes."
+            },
+            {
+                "lens_code": "LENS-DRV-POL",
+                "name": "Anti-Glare Polarized Driving & Outdoor Lenses",
+                "lens_type": "polarized",
+                "coating": "Polarized Anti-Glare, Deep UV Protection",
+                "price": 1800.0,
+                "stock_quantity": 20,
+                "description": "Eliminates blinding road glare and reflections from water, hood, and pavement for safe driving and outdoor recreation.",
+                "suitability": "Daytime driving, highway travel, outdoor sunlight protection and sports."
+            }
+        ]
+
+        for shop in shops:
+            for item in standard_lenses:
+                lens = LensProduct(
+                    shop_id=shop.id,
+                    lens_code=f"{item['lens_code']}-S{shop.id}",
+                    name=item["name"],
+                    lens_type=item["lens_type"],
+                    coating=item["coating"],
+                    price=item["price"],
+                    stock_quantity=item["stock_quantity"],
+                    is_active=True,
+                    description=item["description"],
+                    suitability=item["suitability"]
+                )
+                db.add(lens)
+        db.commit()
+        print(f"Seeded lens catalog products across {len(shops)} optical shops.")
+    except Exception as e:
+        db.rollback()
+        print(f"Notice during lens catalog seeding: {e}")
+
 def init_and_seed_db():
     ensure_schema_migrations()
     db = SessionLocal()
@@ -299,6 +412,7 @@ def init_and_seed_db():
     try:
         # Seed customer preferences if products and customers exist
         seed_customer_frame_preferences(db)
+        seed_optical_lens_catalogue(db)
 
         # Check if shop already exists
         existing_shop = db.query(Shop).first()

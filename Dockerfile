@@ -1,5 +1,5 @@
 # Multi-stage Docker build for EyeReach - Home Testing & Optical AI Platform
-FROM node:20-slim AS frontend-builder
+FROM node:22-slim AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm install

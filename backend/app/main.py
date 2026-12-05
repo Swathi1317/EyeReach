@@ -57,7 +57,8 @@ from .routers import (
     shop_ai,
     customer_portal,
     appointments,
-    doctor
+    doctor,
+    receipts
 )
 
 app.include_router(phase1.router)
@@ -70,6 +71,7 @@ app.include_router(shop_ai.router)
 app.include_router(customer_portal.router)
 app.include_router(appointments.router)
 app.include_router(doctor.router)
+app.include_router(receipts.router, prefix="/api", tags=["Receipts & Payments"])
 
 @app.get("/health", summary="Health Check")
 async def health_check():

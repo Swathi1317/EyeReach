@@ -337,7 +337,7 @@ export default function ProductDetailModal({ product, isOpen, onClose, onTryOn, 
           </button>
         </div>
 
-        <div style={{ padding: '1.5rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.5rem' }}>
+        <div style={{ padding: '1.5rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(270px, 100%), 1fr))', gap: '1.5rem' }}>
           
           {/* Left Column: 360° MANUAL ROTATION & MULTI-ANGLE STUDIO VIEWER */}
           <div>
@@ -350,7 +350,7 @@ export default function ProductDetailModal({ product, isOpen, onClose, onTryOn, 
               onTouchCancel={handleTouchEnd}
               style={{
                 background: '#f8fafc',
-                border: isDragging ? '2px solid #0d7665' : '2px solid #e2e8f0',
+                border: isDragging ? '2px solid #0f2a56' : '2px solid #e2e8f0',
                 borderRadius: '12px',
                 padding: '1.5rem',
                 position: 'relative',
@@ -390,9 +390,9 @@ export default function ProductDetailModal({ product, isOpen, onClose, onTryOn, 
                 position: 'absolute',
                 top: '12px',
                 right: '12px',
-                background: isDragging ? '#0d7665' : 'rgba(255, 255, 255, 0.95)',
+                background: isDragging ? '#0f2a56' : 'rgba(255, 255, 255, 0.95)',
                 color: isDragging ? '#ffffff' : '#334155',
-                border: isDragging ? '1px solid #0d7665' : '1px solid #cbd5e1',
+                border: isDragging ? '1px solid #0f2a56' : '1px solid #cbd5e1',
                 borderRadius: '20px',
                 padding: '4px 10px',
                 fontSize: '0.72rem',
@@ -514,9 +514,9 @@ export default function ProductDetailModal({ product, isOpen, onClose, onTryOn, 
                         padding: '3px 10px',
                         fontSize: '0.72rem',
                         fontWeight: 700,
-                        background: '#f0fdf4',
-                        color: '#0d7665',
-                        border: '1px solid #bbf7d0',
+                        background: '#eff6ff',
+                        color: '#0f2a56',
+                        border: '1px solid #bfdbfe',
                         borderRadius: '6px',
                         cursor: 'pointer'
                       }}
@@ -538,7 +538,7 @@ export default function ProductDetailModal({ product, isOpen, onClose, onTryOn, 
                 width: '100%',
                 marginTop: '1rem',
                 padding: '0.85rem',
-                background: 'linear-gradient(135deg, #0d7665, #0f766e)',
+                background: 'linear-gradient(135deg, #0f2a56, #1e3a8a)',
                 color: '#ffffff',
                 border: 'none',
                 borderRadius: '10px',
@@ -549,7 +549,7 @@ export default function ProductDetailModal({ product, isOpen, onClose, onTryOn, 
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: '8px',
-                boxShadow: '0 4px 12px rgba(13, 118, 101, 0.25)'
+                boxShadow: '0 4px 12px rgba(15, 42, 86, 0.25)'
               }}
             >
               <Eye size={18} />
@@ -610,7 +610,7 @@ export default function ProductDetailModal({ product, isOpen, onClose, onTryOn, 
                 marginBottom: '1.25rem',
                 background: '#ffffff'
               }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#0d7665', fontWeight: 800, fontSize: '0.85rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#0f2a56', fontWeight: 800, fontSize: '0.85rem' }}>
                   <Store size={16} />
                   <span>Available at: {product.shop.shop_name}</span>
                 </div>
@@ -639,7 +639,7 @@ export default function ProductDetailModal({ product, isOpen, onClose, onTryOn, 
                   style={{
                     flex: 1,
                     padding: '0.85rem',
-                    background: (product.stock_quantity || 0) > 0 ? '#0d7665' : '#94a3b8',
+                    background: (product.stock_quantity || 0) > 0 ? '#0f2a56' : '#94a3b8',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '10px',
@@ -720,7 +720,7 @@ export default function ProductDetailModal({ product, isOpen, onClose, onTryOn, 
                     style={{
                       flex: 1,
                       padding: '0.65rem',
-                      background: '#0d7665',
+                      background: '#0f2a56',
                       color: '#ffffff',
                       border: 'none',
                       borderRadius: '6px',

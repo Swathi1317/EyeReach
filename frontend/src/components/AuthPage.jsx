@@ -14,12 +14,14 @@ import {
   Store,
   AlertCircle,
   X,
-  Stethoscope
+  Stethoscope,
+  Camera,
+  Glasses,
+  Home
 } from 'lucide-react';
-import irisBg from '../assets/eyereach_iris_bg.jpg';
 import './AuthPage.css';
 
-// Elegant Natural Eye Care Logo for EyeReach (Forest Green & Sage Green Iris, Natural Pupil)
+// Clean EyeReach Brand Logo (Navy Blue & Soft Blue Iris)
 export function EyeReachLogo({ size = 48, className = "" }) {
   const id = React.useId();
   return (
@@ -31,53 +33,47 @@ export function EyeReachLogo({ size = 48, className = "" }) {
       xmlns="http://www.w3.org/2000/svg"
       className={className}
       role="img"
-      aria-label="EyeReach Natural Eye Care Logo"
+      aria-label="EyeReach Eye Care Logo"
     >
       <defs>
-        {/* Natural Forest Green & Sage Green Radial Iris Gradient */}
         <radialGradient id={`iris-gradient-${id}`} cx="50%" cy="50%" r="50%" fx="44%" fy="44%">
-          <stop offset="0%" stopColor="#74c69d" />       {/* Soft Sage Inner Glow */}
-          <stop offset="35%" stopColor="#52b788" />      {/* Natural Sage Green */}
-          <stop offset="68%" stopColor="#2d6a4f" />      {/* Rich Forest Green */}
-          <stop offset="100%" stopColor="#1b4332" />     {/* Deep Forest Green Limbal Ring */}
+          <stop offset="0%" stopColor="#93c5fd" />
+          <stop offset="35%" stopColor="#3b82f6" />
+          <stop offset="72%" stopColor="#1e3a8a" />
+          <stop offset="100%" stopColor="#0f2a56" />
         </radialGradient>
 
-        {/* Eyelid Contour Gradient: Sage to Forest Green */}
         <linearGradient id={`eyelid-stroke-${id}`} x1="0%" y1="50%" x2="100%" y2="50%">
-          <stop offset="0%" stopColor="#52b788" />
-          <stop offset="50%" stopColor="#74c69d" />
-          <stop offset="100%" stopColor="#2d6a4f" />
+          <stop offset="0%" stopColor="#3b82f6" />
+          <stop offset="50%" stopColor="#60a5fa" />
+          <stop offset="100%" stopColor="#1e3a8a" />
         </linearGradient>
 
-        {/* Subtle sclera wash */}
         <radialGradient id={`sclera-fill-${id}`} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.12" />
-          <stop offset="100%" stopColor="#ffffff" stopOpacity="0.03" />
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
+          <stop offset="100%" stopColor="#eff6ff" stopOpacity="0.85" />
         </radialGradient>
       </defs>
 
-      {/* 1. Natural Eye Sclera & Eyelid Outline */}
       <path 
         d="M 6 50 C 20 22, 80 22, 94 50 C 80 78, 20 78, 6 50 Z" 
         fill={`url(#sclera-fill-${id})`}
         stroke={`url(#eyelid-stroke-${id})`} 
-        strokeWidth="4" 
+        strokeWidth="4.2" 
         strokeLinecap="round" 
         strokeLinejoin="round"
       />
 
-      {/* 2. Iris Circle (Limbal Ring & Forest/Sage Green gradient) */}
       <circle 
         cx="50" 
         cy="50" 
         r="24" 
         fill={`url(#iris-gradient-${id})`}
-        stroke="#1b4332"
+        stroke="#0f2a56"
         strokeWidth="1.6"
       />
 
-      {/* 3. Delicate Natural Iris Pattern (Radiating crypts & collarette) */}
-      <g stroke="#95d5b2" strokeWidth="0.85" opacity="0.45" strokeLinecap="round">
+      <g stroke="#bfdbfe" strokeWidth="0.9" opacity="0.5" strokeLinecap="round">
         <line x1="50" y1="27" x2="50" y2="34" />
         <line x1="50" y1="66" x2="50" y2="73" />
         <line x1="27" y1="50" x2="34" y2="50" />
@@ -86,70 +82,22 @@ export function EyeReachLogo({ size = 48, className = "" }) {
         <line x1="61.3" y1="61.3" x2="66.3" y2="66.3" />
         <line x1="66.3" y1="33.7" x2="61.3" y2="38.7" />
         <line x1="38.7" y1="61.3" x2="33.7" y2="66.3" />
-        <line x1="41.2" y1="28.5" x2="43.8" y2="34.5" />
-        <line x1="58.8" y1="71.5" x2="56.2" y2="65.5" />
-        <line x1="58.8" y1="28.5" x2="56.2" y2="34.5" />
-        <line x1="41.2" y1="71.5" x2="43.8" y2="65.5" />
-        <line x1="28.5" y1="41.2" x2="34.5" y2="43.8" />
-        <line x1="71.5" y1="58.8" x2="65.5" y2="56.2" />
-        <line x1="71.5" y1="41.2" x2="65.5" y2="43.8" />
-        <line x1="28.5" y1="58.8" x2="34.5" y2="56.2" />
       </g>
 
-      {/* Subtle Collarette Ring */}
-      <circle 
-        cx="50" 
-        cy="50" 
-        r="15" 
-        fill="none" 
-        stroke="#40916c" 
-        strokeWidth="0.8" 
-        strokeDasharray="2.5 2"
-        opacity="0.55"
-      />
-
-      {/* 4. Natural Eye Pupil (Deep Dark, round) */}
       <circle 
         cx="50" 
         cy="50" 
         r="10" 
-        fill="#081c15" 
+        fill="#0b1a36" 
       />
 
-      {/* 5. Natural Corneal Specular Light Reflection (Highlight) */}
-      <circle 
-        cx="46.5" 
-        cy="46.5" 
-        r="3" 
-        fill="#ffffff" 
-        opacity="0.95"
-      />
-      <circle 
-        cx="53.5" 
-        cy="53" 
-        r="1.3" 
-        fill="#ffffff" 
-        opacity="0.65"
-      />
+      <circle cx="46.5" cy="46.5" r="3" fill="#ffffff" opacity="0.95" />
+      <circle cx="53.5" cy="53" r="1.3" fill="#ffffff" opacity="0.65" />
     </svg>
   );
 }
 
 export default function AuthPage({ onLogin }) {
-  // 1. Initial 2-second EyeReach Welcome/Splash Screen
-  const [showSplash, setShowSplash] = useState(true);
-  const [splashFading, setSplashFading] = useState(false);
-
-  useEffect(() => {
-    const splashTimer = setTimeout(() => {
-      setSplashFading(true);
-      const exitTimer = setTimeout(() => {
-        setShowSplash(false);
-      }, 550); // smooth fade-out
-      return () => clearTimeout(exitTimer);
-    }, 2000); // exactly 2 seconds display
-    return () => clearTimeout(splashTimer);
-  }, []);
 
   // Portal Switcher: 'customer' | 'shop'
   const [role, setRole] = useState('customer');
@@ -399,86 +347,69 @@ export default function AuthPage({ onLogin }) {
 
   return (
     <div className="eyereach-auth-root">
-      {/* ================= 1. FIRST SCREEN: EYEREACH WELCOME / SPLASH SCREEN ================= */}
-      {showSplash && (
-        <div className={`eyereach-splash-overlay ${splashFading ? 'fading' : ''}`}>
-          <div 
-            className="eyereach-splash-bg"
-            style={{ backgroundImage: `url(${irisBg})` }}
-          />
-          <div className="eyereach-splash-gradient-layer" />
-
-          {/* Glowing Animated Iris Circles */}
-          <div className="eyereach-splash-ring ring-outer" />
-          <div className="eyereach-splash-ring ring-middle" />
-          <div className="eyereach-splash-ring ring-inner" />
-
-          {/* Central Logo & Brand */}
-          <div className="eyereach-splash-center">
-            <div className="eyereach-splash-icon-halo">
-              <div className="eyereach-splash-icon-core">
-                <EyeReachLogo size={82} />
-              </div>
-            </div>
-            <h1 className="eyereach-splash-brand-title">
-              Eye<span>Reach</span>
-            </h1>
-            <div className="eyereach-splash-accent-bar" />
-          </div>
-        </div>
-      )}
-
-      {/* AMBIENT EYE BACKGROUND */}
-      <div 
-        className="eyereach-iris-ambient-bg"
-        style={{ backgroundImage: `url(${irisBg})` }}
-      />
-      <div className="eyereach-iris-ambient-overlay" />
-
-      {/* DYNAMIC OPTIC RETICLE CIRCLES */}
-      <div className="eyereach-optic-circle eyereach-optic-circle-1" />
-      <div className="eyereach-optic-circle eyereach-optic-circle-2" />
-
-      {/* ================= 2. LOGIN PAGE: ATTRACTIVE SPLIT-SCREEN ================= */}
+      {/* ================= SPLIT-SCREEN WELCOME & SIGN IN ================= */}
       <div className="eyereach-auth-container">
         
-        {/* ================= LEFT SECTION: MINIMAL & ELEGANT EYE/IRIS VISUAL ================= */}
+        {/* ================= LEFT SECTION: CLEAR WELCOMING GUIDE ================= */}
         <div className="eyereach-hero-panel">
-          <div 
-            className="eyereach-hero-bg-iris"
-            style={{ backgroundImage: `url(${irisBg})` }}
-          />
-          <div className="eyereach-hero-gradient-overlay" />
-
           {/* Top Brand Header */}
           <div className="eyereach-brand-header">
             <div className="eyereach-brand-eye-icon">
-              <EyeReachLogo size={42} />
+              <EyeReachLogo size={36} />
             </div>
             <div>
               <h1 className="eyereach-brand-title">
                 Eye<span>Reach</span>
               </h1>
               <p className="eyereach-brand-tagline">
-                See Better. Live Better. Choose EyeReach.
+                Smart Eyewear &amp; Doorstep Eye Care
               </p>
             </div>
           </div>
 
-          {/* Centerpiece: Large Beautiful Iris Artwork with Glowing Reticles */}
-          <div className="eyereach-minimal-iris-center">
-            <div className="eyereach-iris-art-frame">
-              <div className="eyereach-iris-reticle-ring ring-1" />
-              <div className="eyereach-iris-reticle-ring ring-2" />
-              <div className="eyereach-iris-reticle-ring ring-3" />
-              <div className="eyereach-iris-center-disc">
-                <div 
-                  className="eyereach-iris-disc-image"
-                  style={{ backgroundImage: `url(${irisBg})` }}
-                />
-                <div className="eyereach-iris-disc-pupil">
-                  <div className="eyereach-pupil-twinkle main-twinkle" />
-                  <div className="eyereach-pupil-twinkle sub-twinkle" />
+          {/* Easy 3-Step Overview for First-Time Users */}
+          <div className="eyereach-hero-intro">
+            <h2 className="eyereach-hero-headline">
+              Better Vision, Simplified at Home.
+            </h2>
+            <p className="eyereach-hero-copy">
+              Discover frames tailored to your face, share your prescription or book an optometrist home visit, and order with confidence.
+            </p>
+
+            <div className="eyereach-steps-list">
+              <div className="eyereach-step-card">
+                <div className="eyereach-step-icon">
+                  <Camera size={18} />
+                </div>
+                <div>
+                  <div className="eyereach-step-title">1. Browse or Scan Your Face</div>
+                  <div className="eyereach-step-desc">
+                    Use our guided camera scan to match frames to your face shape and IPD.
+                  </div>
+                </div>
+              </div>
+
+              <div className="eyereach-step-card">
+                <div className="eyereach-step-icon">
+                  <Glasses size={18} />
+                </div>
+                <div>
+                  <div className="eyereach-step-title">2. Upload Prescription or Book Test</div>
+                  <div className="eyereach-step-desc">
+                    Upload a prescription photo in seconds or schedule a home eye check.
+                  </div>
+                </div>
+              </div>
+
+              <div className="eyereach-step-card">
+                <div className="eyereach-step-icon">
+                  <Home size={18} />
+                </div>
+                <div>
+                  <div className="eyereach-step-title">3. Try at Home &amp; Order</div>
+                  <div className="eyereach-step-desc">
+                    Try up to 10 frames comfortably at home with a certified optometrist.
+                  </div>
                 </div>
               </div>
             </div>
@@ -488,7 +419,7 @@ export default function AuthPage({ onLogin }) {
           <div className="eyereach-hero-minimal-footer">
             <div className="eyereach-footer-brand-pill">
               <span className="eyereach-pill-dot" />
-              <span>Clinical Optometry & Home Vision Care</span>
+              <span>Trusted Local Optical Stores &amp; Optometrists</span>
             </div>
           </div>
         </div>
@@ -1004,8 +935,8 @@ export default function AuthPage({ onLogin }) {
                   <label className="eyereach-label">
                     <span>Doctor / Optometrist Email <strong className="required-star">*</strong></span>
                   </label>
-                  <div className="eyereach-input-box" style={{ borderColor: '#059669' }}>
-                    <span className="eyereach-input-icon"><Mail size={22} color="#059669" /></span>
+                  <div className="eyereach-input-box navy-box">
+                    <span className="eyereach-input-icon"><Mail size={22} /></span>
                     <input
                       type="email"
                       required
@@ -1021,8 +952,8 @@ export default function AuthPage({ onLogin }) {
                   <div className="eyereach-label">
                     <span>Password <strong className="required-star">*</strong></span>
                   </div>
-                  <div className="eyereach-input-box" style={{ borderColor: '#059669' }}>
-                    <span className="eyereach-input-icon"><Lock size={22} color="#059669" /></span>
+                  <div className="eyereach-input-box navy-box">
+                    <span className="eyereach-input-icon"><Lock size={22} /></span>
                     <input
                       type={showPassword ? 'text' : 'password'}
                       required
@@ -1043,27 +974,21 @@ export default function AuthPage({ onLogin }) {
 
                 <div style={{
                   padding: '0.75rem 0.95rem',
-                  backgroundColor: '#ecfdf5',
-                  border: '1px solid #a7f3d0',
-                  borderRadius: '8px',
+                  backgroundColor: '#eff6ff',
+                  border: '1px solid #bfdbfe',
+                  borderRadius: '10px',
                   fontSize: '0.80rem',
-                  color: '#065f46',
+                  color: '#1e3a8a',
                   lineHeight: 1.45
                 }}>
-                  <div style={{ fontWeight: 800, marginBottom: '2px' }}>🩺 Clinical Optometry Account:</div>
+                  <div style={{ fontWeight: 800, marginBottom: '2px' }}>Clinical Optometry Account:</div>
                   <div>Default Demo Doctor: <strong>doctor@eyereach.com</strong> (Password: <code>doctor123</code>)</div>
                 </div>
 
                 <button
                   type="submit"
                   disabled={loading}
-                  className="eyereach-action-btn"
-                  style={{
-                    backgroundColor: '#059669',
-                    color: '#ffffff',
-                    border: 'none',
-                    boxShadow: '0 4px 14px rgba(5, 150, 105, 0.3)'
-                  }}
+                  className="eyereach-action-btn primary-navy"
                 >
                   {loading ? 'Authenticating Doctor Account...' : (
                     <>

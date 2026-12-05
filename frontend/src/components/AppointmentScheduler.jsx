@@ -57,7 +57,10 @@ export default function AppointmentScheduler({
   onOpenBoutique = null,
   defaultUser = null,
   faceAnalysisData = null,
-  preSelectedFrames = []
+  preSelectedFrames = [],
+  initialPurpose = null,
+  initialAdditionalMessage = null,
+  initialSelectedTests = []
 }) {
   const todayISO = new Date().toISOString().split('T')[0];
 
@@ -96,9 +99,19 @@ export default function AppointmentScheduler({
   const [appointmentDate, setAppointmentDate] = useState('');
   const [appointmentTime, setAppointmentTime] = useState('10:30 AM');
   const [homeAddress, setHomeAddress] = useState(defaultUser?.address || defaultUser?.shop_address || '');
-  const [purpose, setPurpose] = useState(PURPOSE_OPTIONS[0]);
-  const [customPurpose, setCustomPurpose] = useState('');
-  const [additionalMessage, setAdditionalMessage] = useState('');
+  const [purpose, setPurpose] = useState(() => {
+    if (initialPurpose) {
+      return PURPOSE_OPTIONS.includes(initialPurpose) ? initialPurpose : 'Custom Eye Care Consultation';
+    }
+    return PURPOSE_OPTIONS[0];
+  });
+  const [customPurpose, setCustomPurpose] = useState(() => {
+    if (initialPurpose && !PURPOSE_OPTIONS.includes(initialPurpose)) {
+      return initialPurpose;
+    }
+    return '';
+  });
+  const [additionalMessage, setAdditionalMessage] = useState(initialAdditionalMessage || '');
 
   // EyeReach Collection Integration
   const [availablePicks, setAvailablePicks] = useState([]);
@@ -385,25 +398,10 @@ export default function AppointmentScheduler({
       color: '#0f172a',
       fontFamily: 'Inter, system-ui, -apple-system, sans-serif'
     }}>
-      {/* Top Header / Brand Bar */}
-      <header style={{
-        backgroundColor: '#ffffff',
-        borderBottom: '1px solid #e2e8f0',
-        padding: '1rem 2rem',
-        boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
-        position: 'sticky',
-        top: 0,
-        zIndex: 30
-      }}>
-        <div style={{
-          maxWidth: '1100px',
-          margin: '0 auto',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '12px'
-        }}>
+      {/* Main Body */}
+      <main style={{ maxWidth: '960px', margin: '0 auto', padding: '1.5rem 1.25rem 4rem' }}>
+        {/* Clean Page Header */}
+        <div className="er-page-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
             {onBack && (
               <button
@@ -413,70 +411,44 @@ export default function AppointmentScheduler({
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px',
-                  background: '#f1f5f9',
+                  background: '#f8fafc',
                   border: '1px solid #cbd5e1',
-                  color: '#334155',
-                  padding: '0.45rem 0.85rem',
+                  color: '#0f2a56',
+                  padding: '0.5rem 0.85rem',
                   borderRadius: '10px',
-                  fontSize: '0.85rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  transition: 'all 0.2s'
+                  fontSize: '0.84rem',
+                  fontWeight: 700,
+                  cursor: 'pointer'
                 }}
               >
                 <ArrowLeft size={16} />
-                Back
+                <span>Back</span>
               </button>
             )}
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <div style={{
-                width: '40px',
-                height: '40px',
-                borderRadius: '10px',
-                background: 'linear-gradient(135deg, #0284c7 0%, #0d9488 100%)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#ffffff',
-                boxShadow: '0 4px 10px rgba(2, 132, 199, 0.25)'
-              }}>
-                <Eye size={22} />
-              </div>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <h1 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0369a1', letterSpacing: '-0.02em' }}>
-                    EyeReach – Home Testing App
-                  </h1>
-                </div>
-                <p style={{ margin: 0, fontSize: '0.8rem', color: '#64748b' }}>
-                  Certified Doorstep Optical Care & Doctor Consultation
-                </p>
-              </div>
+            <div>
+              <h1 className="er-page-title">Schedule Home Eye Care Visit</h1>
+              <p className="er-page-desc">
+                Book a home vision exam with a certified optometrist, request up to 10 frames for home try-on, or both.
+              </p>
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              fontSize: '0.8rem',
-              color: '#0f766e',
-              background: '#ccfbf1',
-              padding: '6px 12px',
-              borderRadius: '20px',
-              fontWeight: 600
-            }}>
-              <Stethoscope size={14} />
-              Doctor Direct File Transfer
-            </div>
+          <div style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            fontSize: '0.80rem',
+            color: '#0f2a56',
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            padding: '6px 12px',
+            borderRadius: '999px',
+            fontWeight: 700
+          }}>
+            <Stethoscope size={14} color="#2563eb" />
+            <span>Certified Optometrist Visit</span>
           </div>
         </div>
-      </header>
-
-      {/* Main Body */}
-      <main style={{ maxWidth: '920px', margin: '0 auto', padding: '2rem 1.25rem 4rem' }}>
         
         {/* SUCCESS / CONFIRMATION VIEW */}
         {confirmationData ? (
@@ -490,10 +462,10 @@ export default function AppointmentScheduler({
             {/* Header banner */}
             <div style={{
               background: confirmationData.status === 'Confirmed'
-                ? 'linear-gradient(135deg, #059669 0%, #0d9488 100%)'
+                ? 'linear-gradient(135deg, #059669 0%, #047857 100%)'
                 : confirmationData.status === 'Rejected'
                 ? 'linear-gradient(135deg, #dc2626 0%, #b91c1c 100%)'
-                : 'linear-gradient(135deg, #0284c7 0%, #0d9488 100%)',
+                : 'linear-gradient(135deg, #0f2a56 0%, #2563eb 100%)',
               color: '#ffffff',
               padding: '2.5rem 2rem',
               textAlign: 'center'
@@ -538,8 +510,8 @@ export default function AppointmentScheduler({
               
               {/* Doctor Notice Card */}
               <div style={{
-                backgroundColor: '#f0fdfa',
-                border: '1px solid #99f6e4',
+                backgroundColor: '#eff6ff',
+                border: '1px solid #bfdbfe',
                 borderRadius: '14px',
                 padding: '1rem 1.25rem',
                 marginBottom: '1.5rem',
@@ -551,7 +523,7 @@ export default function AppointmentScheduler({
                   width: '38px',
                   height: '38px',
                   borderRadius: '10px',
-                  backgroundColor: '#0d9488',
+                  backgroundColor: '#2563eb',
                   color: '#ffffff',
                   display: 'flex',
                   alignItems: 'center',
@@ -561,13 +533,12 @@ export default function AppointmentScheduler({
                   <Stethoscope size={20} />
                 </div>
                 <div>
-                  <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#0f766e' }}>
-                    Sent to Attending Optometrist / Doctor
+                  <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#1e3a8a' }}>
+                    Allocated Optometrist: {confirmationData.doctor_name || 'Dr. Priya Nair (Attending Optometrist)'}
                   </div>
                   <div style={{ fontSize: '0.80rem', color: '#334155', marginTop: '2px' }}>
-                    {confirmationData.face_shape 
-                      ? `Your face sketch and clinical biometric measurements (${confirmationData.face_shape} shape, ${confirmationData.ipd_mm || 'calibrated'}mm IPD) are stored in the doctor's appointment record.`
-                      : 'Your appointment is registered in the clinic database. You can review your booking below.'}
+                    {confirmationData.doctor_name ? `Optometrist ${confirmationData.doctor_name} has been assigned to your home testing visit.` : 'An optometrist has been allocated to your home visit.'}{' '}
+                    Your selected frames ({confirmationData.selected_frames?.length || 0}), testing requirements, and biometric measurements are shared with the doctor.
                   </div>
                 </div>
               </div>
@@ -706,6 +677,14 @@ export default function AppointmentScheduler({
                   </div>
 
                   <div>
+                    <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>Allocated Optometrist</div>
+                    <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#1e3a8a', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Stethoscope size={15} color="#2563eb" />
+                      <span>{confirmationData.doctor_name || 'Dr. Priya Nair'}</span>
+                    </div>
+                  </div>
+
+                  <div>
                     <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>Appointment Type</div>
                     <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0369a1', marginTop: '2px' }}>
                       {confirmationData.appointment_type_label}
@@ -723,7 +702,7 @@ export default function AppointmentScheduler({
                   <div>
                     <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>Selected Time</div>
                     <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0f172a', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Clock size={16} color="#0d9488" />
+                      <Clock size={16} color="#2563eb" />
                       {confirmationData.appointment_time}
                     </div>
                   </div>
@@ -742,7 +721,7 @@ export default function AppointmentScheduler({
                     </div>
                     <div style={{ fontSize: '0.88rem', color: '#334155', marginTop: '2px', fontWeight: 600 }}>
                       <span style={{ display: 'flex', alignItems: 'flex-start', gap: '4px' }}>
-                        <MapPin size={16} color="#0d9488" style={{ marginTop: '2px', flexShrink: 0 }} />
+                        <MapPin size={16} color="#2563eb" style={{ marginTop: '2px', flexShrink: 0 }} />
                         {confirmationData.home_address}
                       </span>
                     </div>
@@ -762,10 +741,10 @@ export default function AppointmentScheduler({
                       gap: '8px',
                       fontSize: '0.86rem',
                       fontWeight: 700,
-                      color: '#0f766e',
+                      color: '#1e3a8a',
                       marginBottom: '10px'
                     }}>
-                      <Glasses size={16} color="#0d9488" />
+                      <Glasses size={16} color="#2563eb" />
                       Frames to be brought for Home Trial ({confirmationData.selected_frames.length}):
                     </div>
                     <div style={{
@@ -821,7 +800,7 @@ export default function AppointmentScheduler({
                         height: '80px',
                         borderRadius: '10px',
                         overflow: 'hidden',
-                        border: '2px solid #0d9488',
+                        border: '2px solid #2563eb',
                         flexShrink: 0,
                         backgroundColor: '#0f172a'
                       }}>
@@ -833,7 +812,7 @@ export default function AppointmentScheduler({
                       </div>
                     )}
                     <div style={{ flex: 1, minWidth: '220px' }}>
-                      <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0f766e', textTransform: 'uppercase' }}>
+                      <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#1e3a8a', textTransform: 'uppercase' }}>
                         Attached Biometric Findings
                       </div>
                       <div style={{ fontSize: '0.88rem', color: '#1e293b', fontWeight: 600, marginTop: '2px' }}>
@@ -935,9 +914,9 @@ export default function AppointmentScheduler({
               textAlign: 'center'
             }}>
               <span style={{
-                backgroundColor: '#f0fdfa',
-                color: '#0f766e',
-                border: '1px solid #ccfbf1',
+                backgroundColor: '#eff6ff',
+                color: '#1e3a8a',
+                border: '1px solid #dbeafe',
                 padding: '4px 12px',
                 borderRadius: '999px',
                 fontSize: '0.78rem',
@@ -984,8 +963,8 @@ export default function AppointmentScheduler({
                 <div style={{
                   padding: '1.35rem 1.6rem',
                   borderRadius: '16px',
-                  border: '2px solid #0d9488',
-                  backgroundColor: '#f0fdfa',
+                  border: '2px solid #2563eb',
+                  backgroundColor: '#eff6ff',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '16px',
@@ -995,7 +974,7 @@ export default function AppointmentScheduler({
                     width: '48px',
                     height: '48px',
                     borderRadius: '14px',
-                    backgroundColor: '#0d9488',
+                    backgroundColor: '#2563eb',
                     color: '#ffffff',
                     display: 'flex',
                     alignItems: 'center',
@@ -1007,13 +986,13 @@ export default function AppointmentScheduler({
 
                   <div style={{ flex: 1 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                      <span style={{ fontWeight: 800, fontSize: '1.08rem', color: '#0f766e' }}>
+                      <span style={{ fontWeight: 800, fontSize: '1.08rem', color: '#1e3a8a' }}>
                         Home Testing / Home Visit Appointment
                       </span>
                       <span style={{
-                        backgroundColor: '#ccfbf1',
-                        color: '#0f766e',
-                        border: '1px solid #99f6e4',
+                        backgroundColor: '#dbeafe',
+                        color: '#1e3a8a',
+                        border: '1px solid #bfdbfe',
                         padding: '2px 10px',
                         borderRadius: '999px',
                         fontSize: '0.72rem',
@@ -1027,6 +1006,39 @@ export default function AppointmentScheduler({
                     <p style={{ margin: '4px 0 0', fontSize: '0.86rem', color: '#475569', lineHeight: 1.45 }}>
                       Our certified optometrist and healthcare representative will visit your home with your selected spectacle frames for doorstep trial, precision fitting, and complete vision evaluation.
                     </p>
+
+                    {initialSelectedTests && initialSelectedTests.length > 0 && (
+                      <div style={{
+                        marginTop: '10px',
+                        padding: '10px 12px',
+                        borderRadius: '10px',
+                        background: '#ffffff',
+                        border: '1.5px solid #bfdbfe'
+                      }}>
+                        <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#1e3a8a', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Stethoscope size={14} color="#2563eb" />
+                          <span>Requested Eye Tests (From Facial Analysis Flow):</span>
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {initialSelectedTests.map((t, idx) => (
+                            <span key={idx} style={{
+                              background: '#dbeafe',
+                              color: '#1e3a8a',
+                              border: '1px solid #bfdbfe',
+                              padding: '2px 8px',
+                              borderRadius: '999px',
+                              fontSize: '0.72rem',
+                              fontWeight: 700
+                            }}>
+                              ✓ {t}
+                            </span>
+                          ))}
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '6px' }}>
+                          Your requested eye tests and questionnaire responses are saved and attached to this appointment.
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1034,9 +1046,9 @@ export default function AppointmentScheduler({
               {/* SECTION 2: AUTOMATICALLY POPULATED FACE ANALYSIS & SKETCH CARD */}
               <div style={{
                 marginBottom: '2rem',
-                backgroundColor: hasFaceAnalysis ? '#f0fdfa' : '#f8fafc',
+                backgroundColor: hasFaceAnalysis ? '#eff6ff' : '#f8fafc',
                 borderRadius: '18px',
-                border: hasFaceAnalysis ? '1.5px solid #99f6e4' : '1px dashed #cbd5e1',
+                border: hasFaceAnalysis ? '1.5px solid #bfdbfe' : '1px dashed #cbd5e1',
                 padding: '1.4rem 1.6rem'
               }}>
                 <div style={{
@@ -1048,16 +1060,16 @@ export default function AppointmentScheduler({
                   marginBottom: '1rem'
                 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Activity size={18} color="#0d9488" />
-                    <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800, color: '#0f766e' }}>
+                    <Activity size={18} color="#2563eb" />
+                    <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800, color: '#1e3a8a' }}>
                       2. Biometric Facial Analysis & Scan Sketch (Auto-Transferred)
                     </h3>
                   </div>
 
                   {hasFaceAnalysis ? (
                     <span style={{
-                      backgroundColor: '#ccfbf1',
-                      color: '#0f766e',
+                      backgroundColor: '#dbeafe',
+                      color: '#1e3a8a',
                       padding: '3px 10px',
                       borderRadius: '999px',
                       fontSize: '0.74rem',
@@ -1110,7 +1122,7 @@ export default function AppointmentScheduler({
                         height: '140px',
                         borderRadius: '12px',
                         overflow: 'hidden',
-                        border: '2px solid #0d9488',
+                        border: '2px solid #2563eb',
                         backgroundColor: '#0f172a',
                         boxShadow: '0 4px 12px rgba(13, 148, 136, 0.15)',
                         flexShrink: 0
@@ -1148,7 +1160,7 @@ export default function AppointmentScheduler({
                       backgroundColor: '#ffffff',
                       padding: '1rem',
                       borderRadius: '12px',
-                      border: '1px solid #ccfbf1'
+                      border: '1px solid #dbeafe'
                     }}>
                       {faceShape && (
                         <div>
@@ -1231,7 +1243,7 @@ export default function AppointmentScheduler({
 
                 <div style={{
                   fontSize: '0.74rem',
-                  color: '#0f766e',
+                  color: '#1e3a8a',
                   fontWeight: 600,
                   marginTop: '0.75rem',
                   display: 'flex',
@@ -1249,7 +1261,7 @@ export default function AppointmentScheduler({
                 backgroundColor: '#ffffff',
                 padding: '1.5rem',
                 borderRadius: '18px',
-                border: '1.5px solid #ccfbf1'
+                border: '1.5px solid #dbeafe'
               }}>
                 <div style={{
                   display: 'flex',
@@ -1268,7 +1280,7 @@ export default function AppointmentScheduler({
                     alignItems: 'center',
                     gap: '8px'
                   }}>
-                    <Glasses size={18} color="#0d9488" />
+                    <Glasses size={18} color="#2563eb" />
                     3. Select Frames for Doorstep Trial (from My Collection)
                   </h3>
 
@@ -1280,7 +1292,7 @@ export default function AppointmentScheduler({
                         style={{
                           background: 'none',
                           border: 'none',
-                          color: '#0f766e',
+                          color: '#1e3a8a',
                           fontSize: '0.78rem',
                           fontWeight: 700,
                           cursor: 'pointer',
@@ -1333,9 +1345,9 @@ export default function AppointmentScheduler({
                         type="button"
                         onClick={onOpenBoutique}
                         style={{
-                          backgroundColor: '#f0fdfa',
-                          color: '#0f766e',
-                          border: '1px solid #99f6e4',
+                          backgroundColor: '#eff6ff',
+                          color: '#1e3a8a',
+                          border: '1px solid #bfdbfe',
                           padding: '0.55rem 1.2rem',
                           borderRadius: '10px',
                           fontSize: '0.82rem',
@@ -1361,7 +1373,7 @@ export default function AppointmentScheduler({
                         Select the frames you want our representative to bring to your home:
                       </span>
                       <span style={{
-                        backgroundColor: selectedFrameIds.size >= 1 && selectedFrameIds.size <= 10 ? '#ccfbf1' : '#fee2e2',
+                        backgroundColor: selectedFrameIds.size >= 1 && selectedFrameIds.size <= 10 ? '#dbeafe' : '#fee2e2',
                         color: selectedFrameIds.size >= 1 && selectedFrameIds.size <= 10 ? '#115e59' : '#b91c1c',
                         padding: '3px 12px',
                         borderRadius: '999px',
@@ -1387,8 +1399,8 @@ export default function AppointmentScheduler({
                             style={{
                               padding: '10px 12px',
                               borderRadius: '12px',
-                              border: isSelected ? '2px solid #0d9488' : '1px solid #e2e8f0',
-                              backgroundColor: isSelected ? '#f0fdfa' : '#ffffff',
+                              border: isSelected ? '2px solid #2563eb' : '1px solid #e2e8f0',
+                              backgroundColor: isSelected ? '#eff6ff' : '#ffffff',
                               cursor: 'pointer',
                               display: 'flex',
                               alignItems: 'center',
@@ -1401,7 +1413,7 @@ export default function AppointmentScheduler({
                               type="checkbox"
                               checked={isSelected}
                               onChange={() => {}}
-                              style={{ accentColor: '#0d9488', width: '16px', height: '16px', cursor: 'pointer' }}
+                              style={{ accentColor: '#2563eb', width: '16px', height: '16px', cursor: 'pointer' }}
                             />
                             {pick.front_image && (
                               <img
@@ -1414,7 +1426,7 @@ export default function AppointmentScheduler({
                               <div style={{
                                 fontSize: '0.84rem',
                                 fontWeight: 700,
-                                color: isSelected ? '#0f766e' : '#0f172a',
+                                color: isSelected ? '#1e3a8a' : '#0f172a',
                                 whiteSpace: 'nowrap',
                                 textOverflow: 'ellipsis',
                                 overflow: 'hidden'
@@ -1425,7 +1437,7 @@ export default function AppointmentScheduler({
                                 {pick.shape} • {pick.color}
                               </div>
                               {pick.price && (
-                                <div style={{ fontSize: '0.72rem', fontWeight: 600, color: '#0f766e' }}>
+                                <div style={{ fontSize: '0.72rem', fontWeight: 600, color: '#1e3a8a' }}>
                                   ₹{pick.price}
                                 </div>
                               )}
@@ -1455,7 +1467,7 @@ export default function AppointmentScheduler({
                   alignItems: 'center',
                   gap: '8px'
                 }}>
-                  <User size={18} color="#0d9488" />
+                  <User size={18} color="#2563eb" />
                   4. Patient & Doorstep Contact Details
                 </h3>
 
@@ -1574,7 +1586,7 @@ export default function AppointmentScheduler({
                         resize: 'vertical'
                       }}
                     />
-                    <MapPin size={16} color="#0d9488" style={{ position: 'absolute', left: '10px', top: '14px' }} />
+                    <MapPin size={16} color="#2563eb" style={{ position: 'absolute', left: '10px', top: '14px' }} />
                   </div>
                   <span style={{ fontSize: '0.74rem', color: '#64748b' }}>
                     Our mobile optometrist will arrive at this address with your selected trial frames and testing equipment.
@@ -1671,8 +1683,8 @@ export default function AppointmentScheduler({
                   alignItems: 'center',
                   gap: '8px'
                 }}>
-                  <Calendar size={18} color="#0d9488" />
-                  4. Select Date and Time
+                  <Calendar size={18} color="#2563eb" />
+                  5. Select Date and Time
                 </h3>
 
                 <div style={{
@@ -1733,9 +1745,9 @@ export default function AppointmentScheduler({
                           style={{
                             padding: '6px 8px',
                             borderRadius: '8px',
-                            border: appointmentTime === slot ? '2px solid #0d9488' : '1px solid #e2e8f0',
-                            backgroundColor: appointmentTime === slot ? '#ccfbf1' : '#f8fafc',
-                            color: appointmentTime === slot ? '#0f766e' : '#334155',
+                            border: appointmentTime === slot ? '2px solid #2563eb' : '1px solid #e2e8f0',
+                            backgroundColor: appointmentTime === slot ? '#dbeafe' : '#f8fafc',
+                            color: appointmentTime === slot ? '#1e3a8a' : '#334155',
                             fontWeight: appointmentTime === slot ? 700 : 500,
                             fontSize: '0.8rem',
                             cursor: 'pointer',
@@ -1764,7 +1776,7 @@ export default function AppointmentScheduler({
                           boxSizing: 'border-box'
                         }}
                       />
-                      <Clock size={15} color="#0d9488" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                      <Clock size={15} color="#2563eb" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
                     </div>
                   </div>
                 </div>
@@ -1774,8 +1786,8 @@ export default function AppointmentScheduler({
                   marginTop: '1.25rem',
                   padding: '1rem',
                   borderRadius: '12px',
-                  backgroundColor: '#f0fdfa',
-                  border: '1px solid #99f6e4',
+                  backgroundColor: '#eff6ff',
+                  border: '1px solid #bfdbfe',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '12px',
@@ -1785,7 +1797,7 @@ export default function AppointmentScheduler({
                     width: '36px',
                     height: '36px',
                     borderRadius: '8px',
-                    backgroundColor: '#0d9488',
+                    backgroundColor: '#2563eb',
                     color: '#ffffff',
                     display: 'flex',
                     alignItems: 'center',
@@ -1795,13 +1807,13 @@ export default function AppointmentScheduler({
                     <Calendar size={18} />
                   </div>
                   <div style={{ flex: 1, minWidth: '220px' }}>
-                    <div style={{ fontSize: '0.74rem', textTransform: 'uppercase', fontWeight: 700, color: '#0f766e', letterSpacing: '0.04em' }}>
+                    <div style={{ fontSize: '0.74rem', textTransform: 'uppercase', fontWeight: 700, color: '#1e3a8a', letterSpacing: '0.04em' }}>
                       Date & Time Summary
                     </div>
                     <div style={{ fontSize: '0.94rem', fontWeight: 700, color: '#134e4a' }}>
                       {getFormattedDateSummary(appointmentDate)} {appointmentDate && appointmentTime ? `• at ${appointmentTime}` : ''}
                     </div>
-                    <div style={{ fontSize: '0.78rem', color: '#0f766e', marginTop: '2px' }}>
+                    <div style={{ fontSize: '0.78rem', color: '#1e3a8a', marginTop: '2px' }}>
                       Type: <strong>Home Testing / Home Visit Appointment</strong> (Doorstep Frame Trial & Vision Check)
                     </div>
                   </div>
@@ -1866,7 +1878,7 @@ export default function AppointmentScheduler({
                     display: 'flex',
                     alignItems: 'center',
                     gap: '8px',
-                    background: 'linear-gradient(135deg, #0284c7 0%, #0d9488 100%)',
+                    background: 'linear-gradient(135deg, #0f2a56 0%, #1e3a8a 100%)',
                     color: '#ffffff',
                     border: 'none',
                     padding: '0.8rem 2rem',
@@ -1874,7 +1886,7 @@ export default function AppointmentScheduler({
                     fontWeight: 700,
                     fontSize: '0.95rem',
                     cursor: submitting ? 'not-allowed' : 'pointer',
-                    boxShadow: '0 4px 14px rgba(2, 132, 199, 0.3)',
+                    boxShadow: '0 4px 14px rgba(15, 42, 86, 0.25)',
                     transition: 'all 0.2s',
                     opacity: submitting ? 0.7 : 1
                   }}
@@ -1895,7 +1907,7 @@ export default function AppointmentScheduler({
                   ) : (
                     <>
                       <CheckCircle2 size={18} />
-                      Submit Appointment
+                      Schedule Home Visit Appointment
                     </>
                   )}
                 </button>

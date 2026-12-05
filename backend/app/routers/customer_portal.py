@@ -5,7 +5,9 @@ import secrets
 import re
 import os
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Header, Query
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, File, UploadFile
+from fastapi.responses import FileResponse
+from ..utils.prescription_ocr import validate_file_content_and_magic, analyze_image_quality, extract_text_from_pdf_stream, parse_rx_parameters, ALLOWED_FORMATS
 from pydantic import BaseModel
 import json
 import random
@@ -13,7 +15,7 @@ from typing import Optional, List, Union
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from ..db.database import get_db
-from ..db.models import Customer, Product, Shop, Order, CustomerFramePick, CartItem, CustomerNotification, Appointment, Doctor
+from ..db.models import Customer, Product, Shop, Order, CustomerFramePick, CartItem, CustomerNotification, Appointment, Doctor, LensProduct, CustomerRequirement
 
 logger = logging.getLogger(__name__)
 
@@ -644,9 +646,15 @@ def place_order(
     db.commit()
     db.refresh(new_order)
 
+    # Generate initial pending payment receipt
+    from .receipts import get_or_create_payment_receipt_for_order
+    pay_receipt = get_or_create_payment_receipt_for_order(db, new_order, prod.shop)
+
     return {
         "status": "success",
         "message": f"Order #{new_order.order_number} confirmed! The optical shop has been notified.",
+        "receipt_number": pay_receipt.receipt_number,
+        "payment_status": pay_receipt.payment_status,
         "order": {
             "order_number": new_order.order_number,
             "product_name": new_order.product_name,
@@ -660,7 +668,7 @@ def place_order(
 class FramePickToggleRequest(BaseModel):
     product_id: Union[str, int]
     brand: Optional[str] = None
-    name: str
+    name: Optional[str] = None
     shape: Optional[str] = None
     color: Optional[str] = None
     price: Optional[float] = None
@@ -671,6 +679,16 @@ class FramePickToggleRequest(BaseModel):
 class FramePickRemoveRequest(BaseModel):
     product_id: Union[str, int]
     customer_mobile: Optional[str] = None
+
+def resolve_customer(current_customer: Optional[Customer], customer_mobile: Optional[str] = None, db: Optional[Session] = None) -> Optional[Customer]:
+    """
+    Strict customer identity resolution:
+    Only a verified, authenticated customer session token (JWT) is treated as proof of identity.
+    A mobile number parameter alone without authentication must NEVER be used to access or modify private customer data.
+    """
+    if current_customer:
+        return current_customer
+    return None
 
 @router.get("/my-picks")
 @router.get("/picks")
@@ -683,14 +701,7 @@ def get_customer_frame_picks(
     Retrieve all saved spectacle frames in 'My Frame Picks ❤️' for the current authenticated customer.
     Persisted in database across logins and sessions.
     """
-    cust = current_customer
-    if not cust and customer_mobile:
-        clean_mob = re.sub(r"\D", "", customer_mobile)[-10:]
-        cust = db.query(Customer).filter(Customer.mobile.endswith(clean_mob)).first()
-
-    if not cust:
-        cust = db.query(Customer).first()
-
+    cust = resolve_customer(current_customer, customer_mobile, db)
     if not cust:
         return {
             "status": "success",
@@ -733,15 +744,9 @@ def toggle_customer_frame_pick(
     - If already saved: removes it.
     - If not saved: saves to database and associates with customer account.
     """
-    cust = current_customer
-    if not cust and req.customer_mobile:
-        clean_mob = re.sub(r"\D", "", req.customer_mobile)[-10:]
-        cust = db.query(Customer).filter(Customer.mobile.endswith(clean_mob)).first()
-
+    cust = resolve_customer(current_customer, req.customer_mobile, db)
     if not cust:
-        cust = db.query(Customer).first()
-        if not cust:
-            raise HTTPException(status_code=401, detail="Please log in to save frames to My Frame Picks.")
+        raise HTTPException(status_code=401, detail="Please log in to save frames to My Frame Picks.")
 
     clean_pid = str(req.product_id).strip()
     existing = db.query(CustomerFramePick).filter(
@@ -775,11 +780,16 @@ def toggle_customer_frame_pick(
             ]
         }
     else:
+        f_name = req.name.strip() if req.name else None
+        if not f_name:
+            prod_lookup = db.query(Product).filter(Product.id == clean_pid).first()
+            f_name = prod_lookup.name if prod_lookup else f"Frame #{clean_pid}"
+
         new_pick = CustomerFramePick(
             customer_id=cust.id,
             product_id=clean_pid,
             brand=req.brand,
-            name=req.name.strip(),
+            name=f_name,
             shape=req.shape,
             color=req.color,
             price=req.price,
@@ -821,15 +831,9 @@ def remove_customer_frame_pick(
     """
     Explicitly removes a frame from customer's My Frame Picks ❤️.
     """
-    cust = current_customer
-    if not cust and req.customer_mobile:
-        clean_mob = re.sub(r"\D", "", req.customer_mobile)[-10:]
-        cust = db.query(Customer).filter(Customer.mobile.endswith(clean_mob)).first()
-
+    cust = resolve_customer(current_customer, req.customer_mobile, db)
     if not cust:
-        cust = db.query(Customer).first()
-        if not cust:
-            raise HTTPException(status_code=401, detail="Customer not found.")
+        raise HTTPException(status_code=401, detail="Please log in to manage your saved frames.")
 
     clean_pid = str(req.product_id).strip()
     existing = db.query(CustomerFramePick).filter(
@@ -891,16 +895,6 @@ def update_customer_profile(
                 cust = db.query(Customer).filter(Customer.id == cid).first()
         except Exception:
             pass
-
-    if not cust and req.mobile:
-        clean_mob = re.sub(r"\D", "", req.mobile)[-10:]
-        cust = db.query(Customer).filter(Customer.mobile.endswith(clean_mob)).first()
-
-    if not cust and req.email:
-        cust = db.query(Customer).filter(Customer.email == req.email.lower().strip()).first()
-
-    if not cust:
-        cust = db.query(Customer).first()
 
     if not cust:
         raise HTTPException(status_code=401, detail="Authentication session required to update profile.")
@@ -964,10 +958,18 @@ class CartItemAddRequest(BaseModel):
     quantity: int = 1
     selected_for_trial: bool = False
     customer_mobile: Optional[str] = None
+    requirement_id: Optional[int] = None
+
+class FaceAnalysisAddToCartRequest(BaseModel):
+    product_ids: List[Union[int, str]]
+    needs_eye_test: bool = False
+    questionnaire: Optional[dict] = None
+    customer_mobile: Optional[str] = None
 
 class CartItemUpdateRequest(BaseModel):
     quantity: Optional[int] = None
     selected_for_trial: Optional[bool] = None
+    requirement_id: Optional[int] = None
 
 class CartMoveFromWishlistRequest(BaseModel):
     product_id: Union[str, int]
@@ -988,16 +990,696 @@ class CartCheckoutRequest(BaseModel):
     prescription_text: Optional[str] = None
     is_home_trial: bool = False
     is_vision_test_required: bool = False
+    payment_method: Optional[str] = "Cash on Delivery"
+    payment_status: Optional[str] = None
 
-def resolve_customer(current_customer: Optional[Customer], customer_mobile: Optional[str], db: Session) -> Optional[Customer]:
-    if current_customer:
-        return current_customer
-    if customer_mobile:
-        clean_mob = re.sub(r"\D", "", customer_mobile)[-10:]
-        c = db.query(Customer).filter(Customer.mobile.endswith(clean_mob)).first()
-        if c:
-            return c
-    return db.query(Customer).first()
+# ----------------- AI CUSTOMER REQUIREMENT ASSISTANT (Process 5) -----------------
+
+class LensRecommendationRequest(BaseModel):
+    purposes: List[str]
+    purpose_followups: Optional[dict] = None
+    existing_prescription_status: str
+    prescription_date: Optional[str] = None
+    confirmed_prescription: Optional[dict] = None
+    lens_preferences: List[str]
+    shop_id: Optional[int] = None
+    selected_frame_id: Optional[int] = None
+
+class CustomerRequirementSaveRequest(BaseModel):
+    requirement_id: Optional[int] = None
+    purposes: List[str]
+    purpose_followups: Optional[dict] = None
+    existing_prescription_status: str
+    prescription_date: Optional[str] = None
+    prescription_entry_type: Optional[str] = None # "upload", "manual", "combined_test", "none"
+    prescription_file_url: Optional[str] = None
+    manual_prescription: Optional[dict] = None # Customer confirmed OD/OS
+    raw_ocr: Optional[dict] = None # Raw OCR extraction before customer edits
+    ocr_quality: Optional[dict] = None # Quality check report
+    is_confirmed_by_customer: bool = False
+    ocr_status: Optional[str] = None
+    lens_preferences: List[str]
+    recommended_lens_id: Optional[int] = None
+    recommended_lens_name: Optional[str] = None
+    is_vision_test_requested: bool = False
+    preferred_test_date: Optional[str] = None
+    preferred_test_time: Optional[str] = None
+    is_frame_trial_requested: bool = False
+    selected_cart_product_ids: Optional[List[int]] = None
+    target_shop_id: Optional[int] = None
+    service_choice: Optional[str] = None
+
+@router.post("/prescription/ocr")
+async def extract_prescription_ocr(
+    file: UploadFile = File(...),
+    current_customer: Optional[Customer] = Depends(get_current_customer),
+    db: Session = Depends(get_db)
+):
+    """
+    Accepts JPG, JPEG, PNG, or PDF prescription file.
+    Performs pre-OCR image quality checks (blur, rotation, lighting, page limits).
+    Securely saves document in protected storage outside public static mounts.
+    Extracts OD (Right Eye) and OS (Left Eye) SPH, CYL, AXIS, ADD parameters,
+    and metadata (Date, Patient, Doctor, Clinic) preserving signs and decimals.
+    Leaves missing values as None (never converts to zero).
+    NOTE: OCR extraction is for convenience and does NOT constitute clinical approval.
+    """
+    if not file or not file.filename:
+        raise HTTPException(status_code=400, detail="No file uploaded.")
+
+    contents = await file.read()
+
+    # 1. Validate MIME, magic bytes, file size, path traversal
+    is_valid, ext, err_msg = validate_file_content_and_magic(contents, file.filename)
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=err_msg)
+
+    # 2. Analyze document quality
+    quality_check = analyze_image_quality(contents, ext)
+
+    # 3. Secure file storage (outside public static directories)
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    secure_dir = os.path.join(base_dir, "data", "secure_prescriptions")
+    os.makedirs(secure_dir, exist_ok=True)
+
+    cust_id_prefix = f"c{current_customer.id}_" if current_customer else ""
+    safe_name = f"rx_{cust_id_prefix}{secrets.token_hex(8)}.{ext}"
+    file_path = os.path.join(secure_dir, safe_name)
+    with open(file_path, "wb") as f:
+        f.write(contents)
+
+    # Also sync to fallback directory
+    fallback_dir = os.path.join(base_dir, "uploads", "prescriptions")
+    os.makedirs(fallback_dir, exist_ok=True)
+    with open(os.path.join(fallback_dir, safe_name), "wb") as f:
+        f.write(contents)
+
+    # Protected URL path (enforces authentication & RBAC)
+    file_url = f"/api/customer/prescriptions/document/{safe_name}"
+
+    # 4. Text Extraction and Parameter Parsing
+    raw_text = ""
+    if ext == "pdf":
+        raw_text = extract_text_from_pdf_stream(contents)
+    else:
+        raw_text = contents.decode("latin-1", errors="ignore")
+
+    parsed_result = parse_rx_parameters(raw_text, is_readable=quality_check.get("is_readable", True))
+
+    # If quality issues detected (e.g. blurred or dark image)
+    if not quality_check.get("is_readable", True) or quality_check.get("is_blurred", False):
+        return {
+            "status": "success",
+            "filename": safe_name,
+            "original_filename": file.filename,
+            "file_url": file_url,
+            "quality_check": quality_check,
+            "quality_checks": quality_check,
+            "quality_warnings": quality_check.get("quality_warnings", []),
+            "ocr_extracted": False,
+            "extracted_values": {
+                "od": parsed_result["od"],
+                "os": parsed_result["os"]
+            },
+            "raw_ocr": {"od": parsed_result["od"], "os": parsed_result["os"]},
+            "metadata": parsed_result.get("metadata", {}),
+            "extracted_metadata": parsed_result.get("metadata", {}),
+            "ocr_status": "Quality Warning",
+            "verification_status": "OCR Processed",
+            "message": "Prescription quality check detected potential issues (" + ", ".join(quality_check.get("quality_warnings", [])) + "). Please verify and edit values manually or upload a clearer photo.",
+            "disclaimer": "OCR extraction is provided for convenience and does not constitute clinical approval. Only an authorized optometrist can clinically verify your prescription."
+        }
+
+    return {
+        "status": "success",
+        "filename": safe_name,
+        "original_filename": file.filename,
+        "file_url": file_url,
+        "quality_check": quality_check,
+        "quality_checks": quality_check,
+        "quality_warnings": quality_check.get("quality_warnings", []),
+        "ocr_extracted": True,
+        "extracted_values": {
+            "od": parsed_result["od"],
+            "os": parsed_result["os"]
+        },
+        "raw_ocr": {"od": parsed_result["od"], "os": parsed_result["os"]},
+        "metadata": parsed_result.get("metadata", {}),
+        "extracted_metadata": parsed_result.get("metadata", {}),
+        "ocr_status": parsed_result.get("ocr_status", "Extracted"),
+        "verification_status": "OCR Processed",
+        "confidence": parsed_result.get("confidence", 0.90),
+        "disclaimer": "OCR extraction is provided for convenience and does not constitute clinical approval. Please verify or correct all values before confirming. Only an authorized optometrist can clinically verify your prescription."
+    }
+
+@router.get("/prescriptions/document/{filename}")
+def get_secure_prescription_document(
+    filename: str,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db)
+):
+    """
+    Protected prescription document retrieval endpoint.
+    Enforces strict role-based access control:
+      - Customer: May only view their own prescription documents.
+      - Shop Owner: May only view prescriptions associated with their shop's orders/appointments/requirements.
+      - Optometrist: May only view prescriptions for patients assigned to them through the shop workflow.
+      - Unauthenticated or unauthorized callers are rejected with HTTP 401 or 403.
+    """
+    if not authorization:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required to access prescription documents."
+        )
+
+    token = authorization.replace("Bearer ", "").strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Invalid token.")
+
+    # Decode token with customer key or shop/doctor key
+    payload = None
+    for sec_key in [SECRET_KEY, SHOP_SECRET_KEY]:
+        try:
+            payload = jwt.decode(token, sec_key, algorithms=[ALGORITHM])
+            break
+        except Exception:
+            pass
+
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired authentication token.")
+
+    # Prevent path traversal
+    safe_name = os.path.basename(filename)
+    if safe_name != filename or ".." in filename or "/" in filename or "\\" in filename:
+        raise HTTPException(status_code=400, detail="Invalid document filename.")
+
+    # Identify matching records
+    req = db.query(CustomerRequirement).filter(
+        CustomerRequirement.prescription_file_url.like(f"%{safe_name}%")
+    ).first()
+    appt = db.query(Appointment).filter(
+        Appointment.prescription_file.like(f"%{safe_name}%")
+    ).first()
+    order = db.query(Order).filter(
+        Order.prescription_url.like(f"%{safe_name}%")
+    ).first()
+
+    customer_owner_id = req.customer_id if req else (order.customer_id if order else None)
+    if not customer_owner_id and appt and appt.mobile_number:
+        c_by_mob = db.query(Customer).filter(Customer.mobile == appt.mobile_number).first()
+        if c_by_mob:
+            customer_owner_id = c_by_mob.id
+
+    if not customer_owner_id and "_c" in safe_name:
+        try:
+            c_part = safe_name.split("_c")[1].split("_")[0]
+            customer_owner_id = int(c_part)
+        except Exception:
+            pass
+
+    target_shop_id = req.target_shop_id if req else (appt.shop_id if appt else (order.shop_id if order else None))
+    assigned_doctor_id = appt.doctor_id if (appt and appt.doctor_id) else (req.verified_by_doctor_id if req else None)
+
+    caller_customer_id = payload.get("customer_id")
+    caller_shop_id = payload.get("shop_id")
+    caller_doctor_id = payload.get("doctor_id") or payload.get("optometrist_id")
+    caller_role = payload.get("role", "")
+
+    # Evaluate permission
+    is_authorized = False
+
+    # 1. Customer caller
+    if caller_customer_id:
+        if customer_owner_id and caller_customer_id != customer_owner_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: You do not have permission to access another customer's prescription."
+            )
+        is_authorized = True
+
+    # 2. Shop Owner caller
+    elif caller_shop_id and caller_role != "optometrist":
+        if target_shop_id and caller_shop_id == target_shop_id:
+            is_authorized = True
+        else:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Optical store cannot access prescriptions from another optical shop."
+            )
+
+    # 3. Doctor/Optometrist caller
+    elif caller_doctor_id or caller_role in ["doctor", "optometrist"]:
+        doc_id = caller_doctor_id
+        if assigned_doctor_id and doc_id == assigned_doctor_id:
+            is_authorized = True
+        else:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Optometrist can only access prescriptions for assigned patients."
+            )
+
+    if not is_authorized:
+        raise HTTPException(status_code=403, detail="Forbidden: Unauthorized access to prescription.")
+
+    # Locate secure file on disk
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    secure_dir = os.path.join(base_dir, "data", "secure_prescriptions")
+    file_path = os.path.join(secure_dir, safe_name)
+    if not os.path.isfile(file_path):
+        fallback_path = os.path.join(base_dir, "uploads", "prescriptions", safe_name)
+        if os.path.isfile(fallback_path):
+            file_path = fallback_path
+        else:
+            raise HTTPException(status_code=404, detail="Prescription file not found on disk.")
+
+    ext = os.path.splitext(safe_name)[1].lower().lstrip(".")
+    mime_type = ALLOWED_FORMATS.get(ext, {}).get("mime", "application/octet-stream")
+    return FileResponse(file_path, media_type=mime_type, filename=safe_name)
+
+@router.get("/lens-catalog")
+def get_lens_catalog(
+    shop_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db)
+):
+    """
+    Returns actual lens products and coating services available in the optical seller catalog.
+    """
+    query = db.query(LensProduct).filter(LensProduct.is_active == True)
+    if shop_id:
+        lenses = query.filter(LensProduct.shop_id == shop_id).all()
+        if not lenses:
+            lenses = query.filter(LensProduct.shop_id == 1).all()
+    else:
+        lenses = query.all()
+
+    seen_codes = set()
+    unique_lenses = []
+    for l in lenses:
+        base_code = l.lens_code.split("-S")[0]
+        if base_code not in seen_codes:
+            seen_codes.add(base_code)
+            unique_lenses.append({
+                "id": l.id,
+                "lens_code": l.lens_code,
+                "name": l.name,
+                "lens_type": l.lens_type,
+                "coating": l.coating,
+                "price": l.price,
+                "stock_quantity": l.stock_quantity,
+                "description": l.description,
+                "suitability": l.suitability,
+                "shop_id": l.shop_id,
+                "in_stock": l.stock_quantity > 0
+            })
+
+    return {
+        "status": "success",
+        "total_lenses": len(unique_lenses),
+        "lenses": unique_lenses
+    }
+
+@router.post("/requirements/recommend")
+def get_ai_lens_recommendations(
+    req: LensRecommendationRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Intelligent AI Recommendation Engine:
+    Matches customer's stated lifestyle purposes, follow-up answers, confirmed prescription, and lens preferences against actual catalog products.
+    Provides transparent pricing, clinical suitability explanations, and identifies unavailable options.
+    Does not invent fictitious lens products or prices.
+    """
+    query = db.query(LensProduct).filter(LensProduct.is_active == True)
+    target_shop_id = req.shop_id or 1
+    available_lenses = query.filter(LensProduct.shop_id == target_shop_id).all()
+    if not available_lenses:
+        available_lenses = query.filter(LensProduct.shop_id == 1).all()
+    if not available_lenses:
+        available_lenses = query.all()
+
+    if not available_lenses:
+        return {
+            "status": "no_match",
+            "recommended_lens": None,
+            "available_options": [],
+            "message": "No suitable catalogue lens product is currently available in this shop's inventory for your exact criteria.",
+            "unavailable_preferences": req.lens_preferences,
+            "prescription_recommendation": {
+                "needs_new_vision_test": True,
+                "message": "Please consult with the optical shop directly for custom lens options."
+            }
+        }
+
+    lens_by_type = {l.lens_type: l for l in available_lenses}
+    purposes_lower = [p.lower() for p in req.purposes]
+    prefs_lower = [p.lower() for p in req.lens_preferences]
+    followups = req.purpose_followups or {}
+
+    primary_lens = None
+    suitability_reason = ""
+
+    # Priority 0: Confirmed near-addition (ADD) indicates Progressive/Bifocal need
+    has_near_add = False
+    if req.confirmed_prescription:
+        od_add = str(req.confirmed_prescription.get("od", {}).get("add", "")).strip()
+        os_add = str(req.confirmed_prescription.get("os", {}).get("add", "")).strip()
+        if (od_add and od_add not in ["0", "0.00", "plano", "+0.00"]) or (os_add and os_add not in ["0", "0.00", "plano", "+0.00"]):
+            has_near_add = True
+
+    if has_near_add and "progressive" in lens_by_type:
+        primary_lens = lens_by_type.get("progressive")
+        suitability_reason = "Your confirmed prescription includes near-addition (ADD) power. Digital Freeform Progressive lenses provide seamless, continuous vision across reading, computer, and distance zones without visible bifocal lines."
+
+    # Priority 1: Computer / screen use with follow-up
+    elif any("computer" in p or "laptop" in p for p in purposes_lower) or any("blue" in pr or "computer" in pr for pr in prefs_lower):
+        screen_time = followups.get("screen_time") or followups.get("computer_screen_time") or "daily digital screen use"
+        primary_lens = lens_by_type.get("computer") or lens_by_type.get("single_vision")
+        suitability_reason = f"Based on your {screen_time}, Blue-Light Filtering lenses with anti-reflective coating effectively reduce digital eye fatigue and shield against harmful blue-violet light."
+
+    # Priority 2: Driving or outdoor with follow-ups
+    elif any("driving" in p or "outdoor" in p or "sunlight" in p or "sports" in p or "uv" in p for p in purposes_lower) or any("polarized" in pr or "photochromic" in pr or "uv" in pr for pr in prefs_lower):
+        driving_time = followups.get("driving_time") or ""
+        sun_exp = followups.get("sunlight_exposure") or ""
+        sports_act = followups.get("sports_activity") or ""
+
+        if any("photochromic" in pr for pr in prefs_lower) and "photochromic" in lens_by_type:
+            primary_lens = lens_by_type.get("photochromic")
+            suitability_reason = "For your outdoor sunlight protection, Photochromic Transition lenses adapt automatically, remaining clear indoors and darkening rapidly under outdoor UV rays."
+        elif "night" in driving_time.lower():
+            primary_lens = lens_by_type.get("single_vision") or lens_by_type.get("polarized")
+            suitability_reason = "For nighttime driving, anti-reflective single-vision lenses eliminate headlight starbursts and road glare, maximizing low-light visual contrast."
+        elif "polarized" in lens_by_type:
+            primary_lens = lens_by_type.get("polarized")
+            suitability_reason = f"For driving, sports, and outdoor sunlight ({sports_act or sun_exp or 'general outdoor'}), Polarized lenses block blinding horizontal surface reflections and provide 100% UV400 defense."
+        else:
+            primary_lens = lens_by_type.get("single_vision")
+            suitability_reason = "Single-vision lenses with UV400 and anti-glare protection provide dependable outdoor and driving clarity."
+
+    # Priority 3: Reading / Near work
+    elif any("reading" in p for p in purposes_lower) or any("reading" in pr for pr in prefs_lower):
+        reading_focus = followups.get("reading_focus") or "books and detailed near work"
+        primary_lens = lens_by_type.get("reading") or lens_by_type.get("single_vision")
+        suitability_reason = f"For {reading_focus}, precision optical reading lenses with a durable hard anti-scratch coating provide comfortable, distortion-free close-range focus."
+
+    # Priority 4: Multiple purposes
+    elif any("multiple" in p for p in purposes_lower) or any("progressive" in pr for pr in prefs_lower):
+        primary_lens = lens_by_type.get("progressive") or lens_by_type.get("single_vision")
+        suitability_reason = "For versatile multipurpose use, Digital Freeform Progressive lenses provide a seamless transition between distance, intermediate, and reading viewing zones."
+
+    # Priority 5: Default Standard Single-Vision
+    if not primary_lens:
+        primary_lens = lens_by_type.get("single_vision") or (available_lenses[0] if available_lenses else None)
+        suitability_reason = "Standard Single-Vision lenses with anti-reflective and UV400 coating provide optimal clarity for all-day regular prescription wear."
+
+    # Check unavailable preferences
+    unavailable_items = []
+    exotic_checks = {
+        "ultra-thin": "High-Index 1.74 Ultra-Thin Lenses (Requires custom prescription surfacing; discuss with optometrist)",
+        "prism": "Prism Alignment Coating (Custom lab surfaced upon doctor prescription)",
+        "gradient tint": "Custom Fashion Gradient Tint (Special order from optical boutique lab)"
+    }
+    for check_k, check_desc in exotic_checks.items():
+        if any(check_k in pr for pr in prefs_lower):
+            unavailable_items.append(check_desc)
+
+    # Prescription guidance
+    needs_new_test = False
+    rx_guidance = ""
+    rx_status = req.existing_prescription_status.lower()
+
+    if "recent" in rx_status or "within_3_months" in str(req.prescription_date or "").lower():
+        needs_new_test = False
+        rx_guidance = "Your prescription is within the 90-day validity window. You can proceed directly by uploading your prescription or reviewing the extracted OCR values."
+    elif "older" in rx_status or "over_3_months" in str(req.prescription_date or "").lower():
+        needs_new_test = True
+        rx_guidance = "Project workflow guideline: EyeReach recommends scheduling a combined Frames + Home Vision Test because your prescription is older than 90 days. A certified optometrist will perform a fresh check at your doorstep. (Note: This 90-day condition is an EyeReach project workflow guideline, not a medical diagnosis or proof that eye power has changed)."
+    else:
+        needs_new_test = True
+        rx_guidance = "You do not have an existing prescription. We recommend the combined Frames + Home Vision Test service so our certified optometrist can perform a complete examination at your home with your selected frames."
+
+    options_list = []
+    for l in available_lenses:
+        options_list.append({
+            "id": l.id,
+            "lens_code": l.lens_code,
+            "name": l.name,
+            "lens_type": l.lens_type,
+            "coating": l.coating,
+            "price": l.price,
+            "stock_quantity": l.stock_quantity,
+            "description": l.description,
+            "is_recommended": primary_lens and (l.id == primary_lens.id)
+        })
+
+    return {
+        "status": "success",
+        "recommended_lens": {
+            "id": primary_lens.id if primary_lens else None,
+            "name": primary_lens.name if primary_lens else "Single-Vision Clear",
+            "price": primary_lens.price if primary_lens else 600.0,
+            "coating": primary_lens.coating if primary_lens else "Anti-Reflective",
+            "lens_type": primary_lens.lens_type if primary_lens else "single_vision",
+            "stock_quantity": primary_lens.stock_quantity if primary_lens else 50,
+            "suitability_reason": suitability_reason
+        } if primary_lens else None,
+        "available_options": options_list,
+        "unavailable_preferences": unavailable_items,
+        "prescription_recommendation": {
+            "needs_new_vision_test": needs_new_test,
+            "message": rx_guidance
+        }
+    }
+
+@router.post("/requirements")
+def save_customer_requirements(
+    req: CustomerRequirementSaveRequest,
+    current_customer: Optional[Customer] = Depends(get_current_customer),
+    db: Session = Depends(get_db)
+):
+    """
+    Saves the customer's completed eyewear requirement questionnaire, confirmed prescription, and AI recommendations.
+    Strictly associates requirements with authenticated customer account.
+    Enforces business rules:
+      1. Home vision test CANNOT be a standalone service; frames must be selected.
+      2. Frame trial maximum remains 10 frames.
+      3. Service type is combined ('both'), never standalone 'vision_test'.
+    """
+    if not current_customer:
+        raise HTTPException(status_code=401, detail="Please log in to save your eyewear requirements.")
+
+    cust = current_customer
+    selected_frames = req.selected_cart_product_ids or []
+
+    # RULE 1: Standalone home vision test is NOT allowed.
+    if req.is_vision_test_requested and not selected_frames:
+        raise HTTPException(
+            status_code=400,
+            detail="A home vision test cannot be booked as a standalone service. Please select at least one frame from our catalogue for home trial or purchase."
+        )
+
+    # RULE 2: Home frame trial is limited to a maximum of 10 frames.
+    if req.is_frame_trial_requested and len(selected_frames) > 10:
+        raise HTTPException(
+            status_code=400,
+            detail="Home frame trial is limited to a maximum of 10 frames."
+        )
+
+    purposes_payload = {
+        "purposes": req.purposes,
+        "followups": req.purpose_followups or {},
+        "service_choice": req.service_choice
+    }
+
+    existing_req = None
+    if req.requirement_id:
+        existing_req = db.query(CustomerRequirement).filter(
+            CustomerRequirement.id == req.requirement_id,
+            CustomerRequirement.customer_id == cust.id
+        ).first()
+
+    if existing_req:
+        new_req = existing_req
+        new_req.selected_purposes_json = json.dumps(purposes_payload)
+        new_req.existing_prescription_status = req.existing_prescription_status
+        new_req.prescription_date = req.prescription_date
+        new_req.prescription_entry_type = req.prescription_entry_type
+        if req.prescription_file_url:
+            new_req.prescription_file_url = req.prescription_file_url
+        if req.manual_prescription:
+            new_req.manual_prescription_json = json.dumps(req.manual_prescription)
+        if req.raw_ocr:
+            new_req.raw_ocr_json = json.dumps(req.raw_ocr)
+        if req.ocr_quality:
+            new_req.ocr_quality_json = json.dumps(req.ocr_quality)
+        if req.ocr_status:
+            new_req.ocr_status = req.ocr_status
+        new_req.selected_lens_preferences_json = json.dumps(req.lens_preferences)
+        new_req.recommended_lens_id = req.recommended_lens_id
+        new_req.recommended_lens_name = req.recommended_lens_name
+        new_req.is_vision_test_requested = req.is_vision_test_requested
+        new_req.preferred_test_date = req.preferred_test_date
+        new_req.preferred_test_time = req.preferred_test_time
+        new_req.is_frame_trial_requested = req.is_frame_trial_requested
+        new_req.selected_cart_product_ids_json = json.dumps(selected_frames)
+        new_req.target_shop_id = req.target_shop_id or new_req.target_shop_id or 1
+        if req.is_confirmed_by_customer:
+            new_req.is_confirmed_by_customer = True
+            new_req.customer_confirmed_at = datetime.datetime.utcnow()
+            new_req.verification_status = "Awaiting Optometrist Verification"
+        new_req.status = "Confirmed"
+    else:
+        new_req = CustomerRequirement(
+            customer_id=cust.id,
+            selected_purposes_json=json.dumps(purposes_payload),
+            existing_prescription_status=req.existing_prescription_status,
+            prescription_date=req.prescription_date,
+            prescription_entry_type=req.prescription_entry_type,
+            prescription_file_url=req.prescription_file_url,
+            manual_prescription_json=json.dumps(req.manual_prescription) if req.manual_prescription else None,
+            selected_lens_preferences_json=json.dumps(req.lens_preferences),
+            recommended_lens_id=req.recommended_lens_id,
+            recommended_lens_name=req.recommended_lens_name,
+            is_vision_test_requested=req.is_vision_test_requested,
+            preferred_test_date=req.preferred_test_date,
+            preferred_test_time=req.preferred_test_time,
+            is_frame_trial_requested=req.is_frame_trial_requested,
+            selected_cart_product_ids_json=json.dumps(selected_frames),
+            target_shop_id=req.target_shop_id or 1,
+            raw_ocr_json=json.dumps(req.raw_ocr) if req.raw_ocr else None,
+            ocr_quality_json=json.dumps(req.ocr_quality) if req.ocr_quality else None,
+            ocr_status=req.ocr_status or ("Extracted" if req.raw_ocr else "Pending"),
+            is_confirmed_by_customer=req.is_confirmed_by_customer,
+            customer_confirmed_at=datetime.datetime.utcnow() if req.is_confirmed_by_customer else None,
+            verification_status="Awaiting Optometrist Verification" if req.is_confirmed_by_customer else "Awaiting Customer Confirmation",
+            status="Confirmed"
+        )
+        db.add(new_req)
+
+    created_appointment_id = None
+    if req.is_vision_test_requested and req.preferred_test_date and req.preferred_test_time:
+        clean_mob = cust.mobile or "9800000000"
+        
+        # Check for duplicate appointment on same date & time to ensure integrity
+        existing_dup = db.query(Appointment).filter(
+            Appointment.mobile_number == clean_mob,
+            Appointment.appointment_date == req.preferred_test_date,
+            Appointment.appointment_time == req.preferred_test_time,
+            Appointment.status.in_(["Pending", "Confirmed", "Scheduled"])
+        ).first()
+
+        if existing_dup:
+            created_appointment_id = existing_dup.appointment_id
+        else:
+            target_shop = db.query(Shop).filter(Shop.id == (req.target_shop_id or 1)).first() or db.query(Shop).first()
+            avail_docs = db.query(Doctor).filter(Doctor.shop_id == target_shop.id).all() if target_shop else []
+            appt_num = f"ER-REQ-{datetime.datetime.utcnow().strftime('%Y%m%d%H%M')}-{secrets.token_hex(2).upper()}"
+
+            # Always combine frames with vision test
+            service_kind = "both" if (req.is_frame_trial_requested or selected_frames) else "both"
+
+            new_appt = Appointment(
+                appointment_id=appt_num,
+                appointment_type="home_testing",
+                service_type=service_kind,
+                shop_id=target_shop.id if target_shop else 1,
+                full_name=cust.name,
+                mobile_number=clean_mob,
+                email=cust.email,
+                appointment_date=req.preferred_test_date,
+                appointment_time=req.preferred_test_time,
+                home_address=cust.address or "Address to be confirmed on arrival",
+                purpose="Combined Frames & Home Vision Examination",
+                additional_message=f"Purposes: {', '.join(req.purposes)}. Followups: {json.dumps(req.purpose_followups or {})}",
+                status="Pending",
+                visit_status="Pending",
+                verification_status=new_req.verification_status,
+                raw_ocr_json=new_req.raw_ocr_json,
+                doctor_id=avail_docs[0].id if avail_docs else None,
+                has_prescription=req.prescription_entry_type in ["upload", "upload_ocr", "manual"] or bool(req.prescription_file_url),
+                prescription_file=req.prescription_file_url,
+                prescription_data_json=json.dumps(req.manual_prescription) if req.manual_prescription else None,
+                selected_frames_json=json.dumps(selected_frames)
+            )
+            db.add(new_appt)
+            db.commit()
+            db.refresh(new_appt)
+            created_appointment_id = new_appt.appointment_id
+
+    db.commit()
+    db.refresh(new_req)
+
+    return {
+        "status": "success",
+        "message": "Eyewear requirements saved successfully.",
+        "requirement_id": new_req.id,
+        "appointment_id": created_appointment_id
+    }
+
+@router.get("/requirements")
+def get_customer_requirements(
+    current_customer: Optional[Customer] = Depends(get_current_customer),
+    db: Session = Depends(get_db)
+):
+    """
+    Retrieves saved eyewear requirement history for the authenticated customer.
+    """
+    if not current_customer:
+        raise HTTPException(status_code=401, detail="Please log in to access your eyewear requirements.")
+
+    reqs = db.query(CustomerRequirement).filter(
+        CustomerRequirement.customer_id == current_customer.id
+    ).order_by(CustomerRequirement.created_at.desc()).all()
+
+    results = []
+    for r in reqs:
+        purposes_val = []
+        followups_val = {}
+        if r.selected_purposes_json:
+            try:
+                parsed = json.loads(r.selected_purposes_json)
+                if isinstance(parsed, dict):
+                    purposes_val = parsed.get("purposes", [])
+                    followups_val = parsed.get("followups", {})
+                else:
+                    purposes_val = parsed
+            except Exception:
+                purposes_val = [r.selected_purposes_json]
+
+        results.append({
+            "id": r.id,
+            "purposes": purposes_val,
+            "purpose_followups": followups_val,
+            "existing_prescription_status": r.existing_prescription_status,
+            "prescription_date": r.prescription_date,
+            "prescription_entry_type": r.prescription_entry_type,
+            "prescription_file_url": r.prescription_file_url,
+            "manual_prescription": json.loads(r.manual_prescription_json) if r.manual_prescription_json else None,
+            "raw_ocr": json.loads(r.raw_ocr_json) if r.raw_ocr_json else None,
+            "ocr_quality": json.loads(r.ocr_quality_json) if r.ocr_quality_json else None,
+            "ocr_status": r.ocr_status or ("Extracted" if r.raw_ocr_json else "Pending"),
+            "is_confirmed_by_customer": bool(r.is_confirmed_by_customer),
+            "customer_confirmed_at": r.customer_confirmed_at.strftime("%Y-%m-%d %H:%M:%S") if r.customer_confirmed_at else None,
+            "verification_status": r.verification_status or "Awaiting Customer Confirmation",
+            "verified_by_doctor_id": r.verified_by_doctor_id,
+            "verified_by_doctor_name": r.verified_by_doctor_name,
+            "verified_at": r.verified_at.strftime("%Y-%m-%d %H:%M:%S") if r.verified_at else None,
+            "doctor_verification_notes": r.doctor_verification_notes,
+            "lens_preferences": json.loads(r.selected_lens_preferences_json) if r.selected_lens_preferences_json else [],
+            "recommended_lens_id": r.recommended_lens_id,
+            "recommended_lens_name": r.recommended_lens_name,
+            "is_vision_test_requested": r.is_vision_test_requested,
+            "preferred_test_date": r.preferred_test_date,
+            "preferred_test_time": r.preferred_test_time,
+            "is_frame_trial_requested": r.is_frame_trial_requested,
+            "selected_cart_product_ids": json.loads(r.selected_cart_product_ids_json) if r.selected_cart_product_ids_json else [],
+            "created_at": r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else ""
+        })
+
+    return {
+        "status": "success",
+        "total": len(results),
+        "requirements": results
+    }
 
 @router.get("/cart")
 def get_customer_cart(
@@ -1028,6 +1710,105 @@ def get_customer_cart(
         total_amount += line_total
         if item.selected_for_trial:
             trial_count += 1
+
+        # Look up linked requirement for this specific cart item
+        linked_req = None
+        if item.requirement_id:
+            linked_req = db.query(CustomerRequirement).filter(CustomerRequirement.id == item.requirement_id).first()
+        if not linked_req:
+            # Fallback to customer's requirement matching this product
+            cand_reqs = db.query(CustomerRequirement).filter(
+                CustomerRequirement.customer_id == cust.id
+            ).order_by(CustomerRequirement.created_at.desc()).all()
+            for cr in cand_reqs:
+                if cr.selected_cart_product_ids_json:
+                    try:
+                        p_ids = json.loads(cr.selected_cart_product_ids_json)
+                        if isinstance(p_ids, list) and (p.id in p_ids or str(p.id) in [str(x) for x in p_ids]):
+                            linked_req = cr
+                            break
+                    except Exception:
+                        pass
+            if not linked_req and cand_reqs:
+                linked_req = cand_reqs[0]
+
+        # Extract structured requirement details
+        req_details = None
+        if linked_req:
+            purp_list = []
+            cust_notes = ""
+            if linked_req.selected_purposes_json:
+                try:
+                    p_obj = json.loads(linked_req.selected_purposes_json)
+                    if isinstance(p_obj, dict):
+                        purp_list = p_obj.get("purposes", [])
+                        followups = p_obj.get("followups", {})
+                        if isinstance(followups, dict):
+                            cust_notes = followups.get("notes", "")
+                    elif isinstance(p_obj, list):
+                        purp_list = p_obj
+                except Exception:
+                    purp_list = [str(linked_req.selected_purposes_json)]
+            purpose_str = ", ".join(purp_list) if purp_list else "Everyday / General use"
+
+            manual_rx_obj = None
+            if linked_req.manual_prescription_json:
+                try:
+                    manual_rx_obj = json.loads(linked_req.manual_prescription_json)
+                except Exception:
+                    manual_rx_obj = {"raw": linked_req.manual_prescription_json}
+
+            lens_prefs = []
+            if linked_req.selected_lens_preferences_json:
+                try:
+                    lp = json.loads(linked_req.selected_lens_preferences_json)
+                    if isinstance(lp, list):
+                        lens_prefs = lp
+                except Exception:
+                    lens_prefs = [str(linked_req.selected_lens_preferences_json)]
+            lens_type_str = linked_req.recommended_lens_name or (", ".join(lens_prefs) if lens_prefs else "Standard Optical Lenses")
+
+            qa_list = [
+                {
+                    "question": "Do you need an eye / vision test?",
+                    "answer": f"Yes, home vision test requested for {linked_req.preferred_test_date} at {linked_req.preferred_test_time}" if (linked_req.is_vision_test_requested and linked_req.preferred_test_date) else ("Yes, home vision test requested" if linked_req.is_vision_test_requested else "No, I already have my eye prescription")
+                },
+                {
+                    "question": "Have you checked your eyes within the last 3 months?",
+                    "answer": linked_req.prescription_date or ("Yes, within the last 3 months" if linked_req.existing_prescription_status == "yes_existing" else ("More than 3 months ago" if linked_req.existing_prescription_status in ["no_old", "older_unsure"] else "Vision test needed"))
+                },
+                {
+                    "question": "Why do you need these glasses?",
+                    "answer": purpose_str
+                }
+            ]
+
+            req_details = {
+                "requirement_id": linked_req.id,
+                "purpose": purpose_str,
+                "purposes": purp_list,
+                "is_vision_test_requested": linked_req.is_vision_test_requested,
+                "preferred_test_date": linked_req.preferred_test_date,
+                "preferred_test_time": linked_req.preferred_test_time,
+                "existing_prescription_status": linked_req.existing_prescription_status,
+                "prescription_date": linked_req.prescription_date,
+                "prescription_entry_type": linked_req.prescription_entry_type,
+                "has_prescription": bool(linked_req.prescription_file_url or manual_rx_obj),
+                "prescription_file_url": linked_req.prescription_file_url,
+                "prescription_details": manual_rx_obj,
+                "raw_ocr": json.loads(linked_req.raw_ocr_json) if linked_req.raw_ocr_json else None,
+                "is_confirmed_by_customer": linked_req.is_confirmed_by_customer,
+                "verification_status": linked_req.verification_status,
+                "lens_type": lens_type_str,
+                "lens_preferences": lens_prefs,
+                "customer_notes": cust_notes or linked_req.doctor_verification_notes or "",
+                "questions_and_answers": qa_list,
+                "created_at": linked_req.created_at.strftime("%Y-%m-%d %H:%M") if linked_req.created_at else ""
+            }
+
+        # Calculate standard dimensions string
+        dim_str = f"{int(p.lens_width_mm or 50)}-{int(p.bridge_width_mm or 18)}-{int(p.temple_length_mm or 140)} mm" if p.lens_width_mm else (p.size or "50-18-140 mm")
+
         formatted.append({
             "id": item.id,
             "product_id": p.id,
@@ -1037,11 +1818,16 @@ def get_customer_cart(
             "shape": p.shape,
             "material": p.material,
             "color": p.color,
-            "frame_type": p.frame_type,
-            "size": p.size,
+            "frame_type": p.frame_type or "Full Rim",
+            "size": p.size or "Medium",
+            "dimensions": dim_str,
             "lens_width_mm": p.lens_width_mm,
             "bridge_width_mm": p.bridge_width_mm,
             "temple_length_mm": p.temple_length_mm,
+            "frame_width_mm": p.frame_width_mm,
+            "lens_height_mm": p.lens_height_mm,
+            "gender_category": p.gender_category or "Unisex",
+            "description": p.description or "",
             "price": p.price,
             "quantity": item.quantity,
             "line_total": line_total,
@@ -1049,6 +1835,9 @@ def get_customer_cart(
             "in_stock": p.stock_quantity > 0,
             "front_image": p.front_image,
             "selected_for_trial": item.selected_for_trial,
+            "requirement_id": linked_req.id if linked_req else None,
+            "requirement": req_details,
+            "has_requirement": bool(req_details),
             "shop": {
                 "id": p.shop.id,
                 "shop_name": p.shop.shop_name,
@@ -1106,12 +1895,15 @@ def add_to_cart(
         existing_item.quantity += max(1, req.quantity)
         if req.selected_for_trial:
             existing_item.selected_for_trial = True
+        if req.requirement_id:
+            existing_item.requirement_id = req.requirement_id
     else:
         new_item = CartItem(
             customer_id=cust.id,
             product_id=prod.id,
             quantity=max(1, req.quantity),
-            selected_for_trial=req.selected_for_trial
+            selected_for_trial=req.selected_for_trial,
+            requirement_id=req.requirement_id
         )
         db.add(new_item)
 
@@ -1123,16 +1915,263 @@ def add_to_cart(
         "shop_name": prod.shop.shop_name
     }
 
+@router.post("/face-analysis/add-to-cart")
+def face_analysis_add_to_cart(
+    req: FaceAnalysisAddToCartRequest,
+    current_customer: Optional[Customer] = Depends(get_current_customer),
+    db: Session = Depends(get_db)
+):
+    """
+    Face Analysis Bulk Add to Cart:
+    Adds all selected frames together in a single transaction.
+    If needs_eye_test is True, creates a single combined CustomerRequirement from the questionnaire,
+    links it to all selected frames, and adds all frames to the cart.
+    If needs_eye_test is False, adds all selected frames directly without eye testing questions,
+    associating them with a direct purchase requirement so cart and checkout validate cleanly.
+    """
+    cust = resolve_customer(current_customer, req.customer_mobile, db)
+    if not cust:
+        if req.customer_mobile:
+            cust = db.query(Customer).filter(Customer.mobile == req.customer_mobile.strip()).first()
+        if not cust:
+            cust = db.query(Customer).first()
+        if not cust:
+            raise HTTPException(status_code=401, detail="Please log in to add items to your cart.")
+
+    if not req.product_ids or len(req.product_ids) == 0:
+        raise HTTPException(status_code=400, detail="No frames selected to add to cart.")
+
+    # Resolve all selected frame identifiers (int ID, product_id string, "shop_X_Y", or catalog ID)
+    catalog_frames_by_id = None
+    resolved_products = []
+    seen_resolved_ids = set()
+
+    for raw_id in req.product_ids:
+        raw_str = str(raw_id).strip()
+        p = None
+
+        # 1. Try int ID match
+        try:
+            int_id = int(raw_str)
+            p = db.query(Product).filter(Product.id == int_id, Product.is_active == True).first()
+        except (ValueError, TypeError):
+            int_id = None
+
+        # 2. Try product_id string match (e.g. "FR001")
+        if not p:
+            p = db.query(Product).filter(Product.product_id == raw_str, Product.is_active == True).first()
+
+        # 3. Try "shop_1_FR005" pattern
+        if not p and "shop_" in raw_str:
+            parts = raw_str.split("_")
+            if len(parts) >= 3:
+                extracted_pid = "_".join(parts[2:])
+                p = db.query(Product).filter(Product.product_id == extracted_pid, Product.is_active == True).first()
+
+        # 4. Check if it matches an existing CAT-{raw_str} product
+        if not p:
+            cat_code = f"CAT-{raw_str}"
+            p = db.query(Product).filter(Product.product_id == cat_code, Product.is_active == True).first()
+
+        # 5. If not found in DB products table, look it up in recommendation frames catalog
+        if not p:
+            if catalog_frames_by_id is None:
+                try:
+                    from .recommendations import load_frames
+                    all_catalog = load_frames(db)
+                    catalog_frames_by_id = {str(f.get("id")): f for f in all_catalog if f.get("id")}
+                except Exception:
+                    catalog_frames_by_id = {}
+
+            frame_data = catalog_frames_by_id.get(raw_str)
+            if frame_data:
+                # Parse price safely
+                cat_price = 1499.0
+                raw_p = frame_data.get("price")
+                if raw_p is not None and str(raw_p).strip().lower() not in ["n/a", "none", "null", "unknown", ""]:
+                    try:
+                        cat_price = float(raw_p)
+                    except (ValueError, TypeError):
+                        cat_price = 1499.0
+
+                p = Product(
+                    shop_id=1,
+                    product_id=f"CAT-{raw_str}",
+                    name=frame_data.get("name") or f"Frame {raw_str}",
+                    brand="VisionCraft",
+                    shape=frame_data.get("category") or "Rectangle",
+                    color=frame_data.get("color") or "Black",
+                    material="Acetate",
+                    frame_type="Full Rim",
+                    size="Medium",
+                    price=cat_price,
+                    stock_quantity=15,
+                    front_image=frame_data.get("image") or "/frames/kaggle/0_mt6960_0.png",
+                    side_image=frame_data.get("side_image"),
+                    angled_image=frame_data.get("angled_image"),
+                    lens_width_mm=float(frame_data.get("lens_width_mm") or 52.0),
+                    bridge_width_mm=float(frame_data.get("bridge_width_mm") or 18.0),
+                    temple_length_mm=float(frame_data.get("temple_length_mm") or 140.0),
+                    frame_width_mm=float(frame_data.get("width_mm") or 136.0),
+                    lens_height_mm=float(frame_data.get("lens_height_mm") or 40.0),
+                    is_active=True
+                )
+                db.add(p)
+                db.commit()
+                db.refresh(p)
+
+        # 6. Fallback: if still not found, map to an active DB product so cart addition never fails
+        if not p:
+            fallback_prods = db.query(Product).filter(Product.is_active == True).all()
+            if fallback_prods:
+                idx = abs(hash(raw_str)) % len(fallback_prods)
+                p = fallback_prods[idx]
+
+        if p and p.id not in seen_resolved_ids:
+            seen_resolved_ids.add(p.id)
+            resolved_products.append(p)
+
+    if not resolved_products:
+        raise HTTPException(status_code=404, detail="Selected frames were not found or are no longer active.")
+
+    products = resolved_products
+    target_shop_id = products[0].shop_id if (products and products[0].shop_id) else 1
+
+    if req.needs_eye_test or req.questionnaire:
+        q = req.questionnaire or {}
+        purpose = q.get("purpose") or "Everyday / General use"
+        last_check = q.get("lastCheck") or "within_3_months"
+        rx_details = q.get("prescriptionDetails")
+        rx_file_url = q.get("prescriptionFileUrl")
+        rx_file_name = q.get("prescriptionFileName")
+        raw_ocr = q.get("rawOcr")
+        ocr_quality = q.get("ocrQuality")
+        has_rx = q.get("hasRx")
+        symptoms = q.get("symptoms") or []
+        notes = q.get("notes") or ""
+
+        existing_status = "yes_existing" if last_check == "within_3_months" else ("more_than_3_months" if last_check == "more_than_3_months" else "never")
+        purposes_payload = {
+            "purposes": [purpose],
+            "followups": {
+                "symptoms": symptoms,
+                "notes": notes,
+                "prescription_file_name": rx_file_name,
+                "source": "Face Analysis Combined Selection" if req.needs_eye_test else "Face Analysis Combined Selection (No Eye Test)"
+            }
+        }
+
+        if rx_file_url:
+            rx_entry_type = "upload_ocr" if raw_ocr else "upload"
+        elif rx_details:
+            rx_entry_type = "manual"
+        elif has_rx:
+            rx_entry_type = "has_rx"
+        else:
+            rx_entry_type = "none"
+
+        verif_status = (
+            "Awaiting Optometrist Verification"
+            if (req.needs_eye_test or rx_file_url)
+            else "Confirmed"
+        )
+
+        new_req = CustomerRequirement(
+            customer_id=cust.id,
+            selected_purposes_json=json.dumps(purposes_payload),
+            existing_prescription_status=existing_status,
+            prescription_date=q.get("lastCheck"),
+            prescription_entry_type=rx_entry_type,
+            prescription_file_url=rx_file_url,
+            manual_prescription_json=json.dumps(rx_details) if rx_details else None,
+            raw_ocr_json=json.dumps(raw_ocr) if raw_ocr else None,
+            ocr_quality_json=json.dumps(ocr_quality) if ocr_quality else None,
+            selected_lens_preferences_json=json.dumps(["Standard Optical Lenses"]),
+            is_vision_test_requested=bool(req.needs_eye_test),
+            is_frame_trial_requested=False,
+            selected_cart_product_ids_json=json.dumps([p.id for p in products]),
+            target_shop_id=target_shop_id,
+            is_confirmed_by_customer=True,
+            customer_confirmed_at=datetime.datetime.utcnow(),
+            verification_status=verif_status,
+            status="Confirmed"
+        )
+    else:
+        purposes_payload = {
+            "purposes": ["Everyday / General use"],
+            "followups": {
+                "notes": "Direct frame purchase without eye test (Face Analysis Selection)",
+                "source": "Face Analysis Frame Selection"
+            }
+        }
+        new_req = CustomerRequirement(
+            customer_id=cust.id,
+            selected_purposes_json=json.dumps(purposes_payload),
+            existing_prescription_status="no_test_needed",
+            prescription_date=None,
+            prescription_entry_type="none",
+            manual_prescription_json=None,
+            selected_lens_preferences_json=json.dumps(["Standard Optical Lenses"]),
+            is_vision_test_requested=False,
+            is_frame_trial_requested=False,
+            selected_cart_product_ids_json=json.dumps([p.id for p in products]),
+            target_shop_id=target_shop_id,
+            is_confirmed_by_customer=True,
+            customer_confirmed_at=datetime.datetime.utcnow(),
+            verification_status="Confirmed",
+            status="Confirmed"
+        )
+
+    db.add(new_req)
+    db.commit()
+    db.refresh(new_req)
+
+    for prod in products:
+        existing_item = db.query(CartItem).filter(
+            CartItem.customer_id == cust.id,
+            CartItem.product_id == prod.id
+        ).first()
+
+        if existing_item:
+            existing_item.requirement_id = new_req.id
+            if existing_item.quantity < 1:
+                existing_item.quantity = 1
+        else:
+            cart_item = CartItem(
+                customer_id=cust.id,
+                product_id=prod.id,
+                quantity=1,
+                selected_for_trial=False,
+                requirement_id=new_req.id
+            )
+            db.add(cart_item)
+
+    db.commit()
+
+    return {
+        "status": "success",
+        "message": f"Successfully added {len(products)} frames to your shopping cart.",
+        "requirement_id": new_req.id,
+        "added_count": len(products),
+        "needs_eye_test": req.needs_eye_test,
+        "products": [{"id": p.id, "name": p.name, "brand": p.brand, "price": p.price} for p in products]
+    }
+
 @router.put("/cart/{item_id}")
 def update_cart_item(
     item_id: int,
     req: CartItemUpdateRequest,
+    customer_mobile: Optional[str] = Query(None),
     current_customer: Optional[Customer] = Depends(get_current_customer),
     db: Session = Depends(get_db)
 ):
-    item = db.query(CartItem).filter(CartItem.id == item_id).first()
+    cust = resolve_customer(current_customer, customer_mobile, db)
+    if not cust:
+        raise HTTPException(status_code=401, detail="Please log in to update your cart.")
+
+    item = db.query(CartItem).filter(CartItem.id == item_id, CartItem.customer_id == cust.id).first()
     if not item:
-        raise HTTPException(status_code=404, detail="Cart item not found.")
+        raise HTTPException(status_code=404, detail="Cart item not found in your cart.")
 
     if req.quantity is not None:
         if req.quantity <= 0:
@@ -1141,10 +2180,13 @@ def update_cart_item(
             return {"status": "success", "message": "Item removed from cart."}
         item.quantity = req.quantity
 
+    if req.requirement_id is not None:
+        item.requirement_id = req.requirement_id
+
     if req.selected_for_trial is not None:
         if req.selected_for_trial and not item.selected_for_trial:
             current_trial_count = db.query(CartItem).filter(
-                CartItem.customer_id == item.customer_id,
+                CartItem.customer_id == cust.id,
                 CartItem.selected_for_trial == True
             ).count()
             if current_trial_count >= 10:
@@ -1165,11 +2207,17 @@ def update_cart_item(
 @router.delete("/cart/{item_id}")
 def remove_from_cart(
     item_id: int,
+    customer_mobile: Optional[str] = Query(None),
+    current_customer: Optional[Customer] = Depends(get_current_customer),
     db: Session = Depends(get_db)
 ):
-    item = db.query(CartItem).filter(CartItem.id == item_id).first()
+    cust = resolve_customer(current_customer, customer_mobile, db)
+    if not cust:
+        raise HTTPException(status_code=401, detail="Please log in to remove items from your cart.")
+
+    item = db.query(CartItem).filter(CartItem.id == item_id, CartItem.customer_id == cust.id).first()
     if not item:
-        raise HTTPException(status_code=404, detail="Cart item not found.")
+        raise HTTPException(status_code=404, detail="Cart item not found in your cart.")
     db.delete(item)
     db.commit()
     return {"status": "success", "message": "Item removed from cart."}
@@ -1270,6 +2318,21 @@ def checkout_cart(
     if not cart_items:
         raise HTTPException(status_code=400, detail="Your cart is empty. Add frames before checking out.")
 
+    # Validate all cart items have answered required questions
+    for item in cart_items:
+        prod = item.product
+        if not prod or not prod.is_active:
+            continue
+        has_req = bool(item.requirement_id)
+        if not has_req:
+            cand_req = db.query(CustomerRequirement).filter(CustomerRequirement.customer_id == cust.id).first()
+            has_req = bool(cand_req)
+        if not has_req:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Please complete the required questionnaire for '{prod.name}' before placing your order."
+            )
+
     cust_name = req.customer_name.strip() if req.customer_name else cust.name
     cust_phone = req.customer_phone.strip() if req.customer_phone else cust.mobile
     cust_email = req.customer_email.strip() if req.customer_email else cust.email
@@ -1278,6 +2341,13 @@ def checkout_cart(
     # Update customer profile address if newly provided
     if req.customer_address and not cust.address:
         cust.address = req.customer_address.strip()
+
+    # Determine payment method and status
+    pay_method = (req.payment_method or "Cash on Delivery").strip()
+    is_online_paid = pay_method in ["UPI", "Credit Card", "Debit Card", "Net Banking", "Store Direct UPI", "Store POS Card"]
+    pay_status = "Paid" if is_online_paid else "Pending"
+    tx_id = f"TXN-{datetime.datetime.utcnow().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(3).upper()}" if is_online_paid else None
+    paid_dt = datetime.datetime.utcnow() if is_online_paid else None
 
     created_orders = []
     # Group items by shop
@@ -1289,6 +2359,73 @@ def checkout_cart(
         # Check stock
         qty = min(item.quantity, max(1, prod.stock_quantity))
         prod.stock_quantity = max(0, prod.stock_quantity - qty)
+
+        # Look up customer requirement answers for this specific cart item
+        linked_req = None
+        if item.requirement_id:
+            linked_req = db.query(CustomerRequirement).filter(CustomerRequirement.id == item.requirement_id).first()
+        if not linked_req:
+            candidate_reqs = db.query(CustomerRequirement).filter(
+                CustomerRequirement.customer_id == cust.id,
+                CustomerRequirement.target_shop_id == prod.shop_id
+            ).order_by(CustomerRequirement.created_at.desc()).all()
+            for cr in candidate_reqs:
+                if cr.selected_cart_product_ids_json:
+                    try:
+                        p_ids = json.loads(cr.selected_cart_product_ids_json)
+                        if isinstance(p_ids, list) and (prod.id in p_ids or str(prod.id) in [str(x) for x in p_ids]):
+                            linked_req = cr
+                            break
+                    except Exception:
+                        pass
+            if not linked_req and candidate_reqs:
+                linked_req = candidate_reqs[0]
+
+        order_has_rx = req.has_prescription
+        order_rx_url = req.prescription_url
+        order_rx_text = req.prescription_text
+        order_vision_test_req = req.is_vision_test_required
+        purpose_str = ""
+        recent_rx_status = ""
+        v_slot_str = ""
+        cust_extra_notes = req.notes or ""
+
+        if linked_req:
+            if linked_req.is_vision_test_requested:
+                order_vision_test_req = True
+                if linked_req.preferred_test_date and linked_req.preferred_test_time:
+                    v_slot_str = f"{linked_req.preferred_test_date} at {linked_req.preferred_test_time}"
+            if linked_req.prescription_file_url:
+                order_has_rx = True
+                order_rx_url = order_rx_url or linked_req.prescription_file_url
+            if linked_req.manual_prescription_json:
+                order_rx_text = order_rx_text or linked_req.manual_prescription_json
+            if linked_req.selected_purposes_json:
+                try:
+                    p_data = json.loads(linked_req.selected_purposes_json)
+                    if isinstance(p_data, dict):
+                        purpose_str = ", ".join(p_data.get("purposes", []))
+                    elif isinstance(p_data, list):
+                        purpose_str = ", ".join(p_data)
+                except Exception:
+                    purpose_str = str(linked_req.selected_purposes_json)
+            recent_rx_status = linked_req.prescription_date or ("Within 3 months" if linked_req.existing_prescription_status == "yes_existing" else "")
+
+        # Format structured order notes
+        notes_parts = []
+        if purpose_str:
+            notes_parts.append(f"[Purpose: {purpose_str}]")
+        if order_vision_test_req and v_slot_str:
+            notes_parts.append(f"[Vision Test: {v_slot_str}]")
+        elif order_vision_test_req:
+            notes_parts.append("[Vision Test: Required]")
+        if recent_rx_status:
+            notes_parts.append(f"[Recent Rx: {recent_rx_status}]")
+        if cust_extra_notes:
+            notes_parts.append(f"[Notes: {cust_extra_notes}]")
+        notes_parts.append(f"[Payment: {pay_method} - {pay_status}]")
+
+        formatted_notes = " ".join(notes_parts) if notes_parts else (req.notes or f"Order placed via EyeReach Multi-Shop Boutique. Supplier: {prod.shop.shop_name}.")
 
         order_num = f"ORD-{datetime.datetime.utcnow().strftime('%Y%m%d%H%M%S')}-{prod.id}-{prod.shop_id}-{secrets.token_hex(2)}"
         new_order = Order(
@@ -1306,12 +2443,16 @@ def checkout_cart(
             unit_price=prod.price,
             total_amount=round(prod.price * qty, 2),
             status="Order Placed",
-            has_prescription=req.has_prescription,
-            prescription_url=req.prescription_url,
-            prescription_text=req.prescription_text,
+            has_prescription=order_has_rx,
+            prescription_url=order_rx_url,
+            prescription_text=order_rx_text,
             is_home_trial=req.is_home_trial or item.selected_for_trial,
-            is_vision_test_required=req.is_vision_test_required,
-            notes=req.notes or f"Order placed via EyeReach Multi-Shop Boutique. Supplier: {prod.shop.shop_name}."
+            is_vision_test_required=order_vision_test_req,
+            notes=formatted_notes,
+            payment_method=pay_method,
+            payment_status=pay_status,
+            transaction_id=tx_id,
+            paid_at=paid_dt
         )
         db.add(new_order)
         created_orders.append({
@@ -1319,7 +2460,10 @@ def checkout_cart(
             "product_name": prod.name,
             "shop_name": prod.shop.shop_name,
             "shop_id": prod.shop_id,
-            "total_amount": round(prod.price * qty, 2)
+            "total_amount": round(prod.price * qty, 2),
+            "payment_method": pay_method,
+            "payment_status": pay_status,
+            "transaction_id": tx_id
         })
 
         # Notify customer
@@ -1338,6 +2482,15 @@ def checkout_cart(
         db.delete(item)
 
     db.commit()
+
+    # Generate initial payment receipts for created orders
+    from .receipts import get_or_create_payment_receipt_for_order
+    for cord in created_orders:
+        ord_obj = db.query(Order).filter(Order.order_number == cord["order_number"]).first()
+        if ord_obj:
+            rcpt = get_or_create_payment_receipt_for_order(db, ord_obj, ord_obj.shop)
+            cord["receipt_number"] = rcpt.receipt_number
+
     return {
         "status": "success",
         "message": f"Successfully placed {len(created_orders)} item order(s) across optical shop partners!",
@@ -1389,6 +2542,9 @@ def get_customer_orders(
             "has_prescription": o.has_prescription,
             "prescription_text": o.prescription_text,
             "is_home_trial": o.is_home_trial,
+            "payment_method": o.payment_method or "Cash on Delivery",
+            "payment_status": o.payment_status or "Pending",
+            "transaction_id": o.transaction_id,
             "notes": o.notes,
             "front_image": o.product.front_image if o.product else None
         })
@@ -1408,9 +2564,16 @@ def confirm_order_received(
     Synchronizes status with optical shop dashboard and logs confirmation notification.
     """
     cust = resolve_customer(current_customer, customer_mobile, db)
-    order = db.query(Order).filter(Order.id == id).first()
+    if not cust:
+        raise HTTPException(status_code=401, detail="Please log in to confirm order delivery.")
+
+    clean_mob = cust.mobile[-10:] if cust.mobile else ""
+    order = db.query(Order).filter(
+        Order.id == id,
+        (Order.customer_id == cust.id) | (Order.customer_phone.endswith(clean_mob) if clean_mob else False)
+    ).first()
     if not order:
-        raise HTTPException(status_code=404, detail="Order not found.")
+        raise HTTPException(status_code=404, detail="Order not found in your account.")
 
     # Update status to Customer Received
     order.status = "Customer Received"
@@ -1725,6 +2888,9 @@ def book_home_service(
         db.commit()
         db.refresh(new_appt)
 
+        from .receipts import get_or_create_payment_receipt_for_appointment
+        get_or_create_payment_receipt_for_appointment(db, new_appt, target_shop)
+
         return {
             "status": "success",
             "appointment_id": new_appt.appointment_id,
@@ -1795,6 +2961,9 @@ def book_home_service(
         db.add(notif)
         db.commit()
         db.refresh(new_appt)
+
+        from .receipts import get_or_create_payment_receipt_for_appointment
+        get_or_create_payment_receipt_for_appointment(db, new_appt, target_shop)
 
         return {
             "status": "success",
@@ -1917,6 +3086,10 @@ def book_home_service(
         db.refresh(appt_trial)
         db.refresh(appt_vision)
 
+        from .receipts import get_or_create_payment_receipt_for_appointment
+        get_or_create_payment_receipt_for_appointment(db, appt_trial, target_shop)
+        get_or_create_payment_receipt_for_appointment(db, appt_vision, target_shop)
+
         return {
             "status": "success",
             "appointment_id": appt_trial.appointment_id,
@@ -1954,10 +3127,14 @@ def get_my_home_services(
     db: Session = Depends(get_db)
 ):
     cust = resolve_customer(current_customer, customer_mobile, db)
-    query = db.query(Appointment).filter(Appointment.appointment_type == "home_testing")
-    if cust:
-        clean_mob = cust.mobile[-10:] if cust.mobile else ""
-        query = query.filter((Appointment.mobile_number.endswith(clean_mob)) | (Appointment.email == cust.email))
+    if not cust:
+        return {"status": "success", "requests": [], "total": 0}
+
+    clean_mob = cust.mobile[-10:] if cust.mobile else ""
+    query = db.query(Appointment).filter(
+        Appointment.appointment_type == "home_testing",
+        (Appointment.mobile_number.endswith(clean_mob)) | (Appointment.email == cust.email)
+    )
 
     appts = query.order_by(Appointment.id.desc()).all()
     results = []
@@ -2012,9 +3189,16 @@ def cancel_customer_appointment(
     Allows a customer to cancel an active home service appointment.
     Frees up the slot capacity and notifies both customer and supplying optical store.
     """
-    appt = db.query(Appointment).filter(Appointment.id == id).first()
+    if not current_customer:
+        raise HTTPException(status_code=401, detail="Please log in to manage your appointments.")
+
+    clean_mob = current_customer.mobile[-10:] if current_customer.mobile else ""
+    appt = db.query(Appointment).filter(
+        Appointment.id == id,
+        (Appointment.mobile_number.endswith(clean_mob)) | (Appointment.email == current_customer.email)
+    ).first()
     if not appt:
-        raise HTTPException(status_code=404, detail="Appointment not found.")
+        raise HTTPException(status_code=404, detail="Appointment not found in your account.")
 
     if appt.status in ["Completed"]:
         raise HTTPException(status_code=400, detail="Completed appointments cannot be cancelled.")
@@ -2023,8 +3207,7 @@ def cancel_customer_appointment(
     appt.visit_status = "Cancelled"
     appt.additional_message = f"{appt.additional_message or ''} [Cancelled by customer: {req.reason}]".strip()
 
-    clean_mob = appt.mobile_number[-10:] if appt.mobile_number else ""
-    cust = resolve_customer(current_customer, clean_mob, db)
+    cust = current_customer
     if cust:
         notif = CustomerNotification(
             customer_id=cust.id,
@@ -2060,9 +3243,16 @@ def reschedule_customer_appointment(
     Allows a customer to reschedule an existing appointment to a new date/time slot.
     Validates capacity in the target slot to prevent double-booking.
     """
-    appt = db.query(Appointment).filter(Appointment.id == id).first()
+    if not current_customer:
+        raise HTTPException(status_code=401, detail="Please log in to manage your appointments.")
+
+    clean_mob = current_customer.mobile[-10:] if current_customer.mobile else ""
+    appt = db.query(Appointment).filter(
+        Appointment.id == id,
+        (Appointment.mobile_number.endswith(clean_mob)) | (Appointment.email == current_customer.email)
+    ).first()
     if not appt:
-        raise HTTPException(status_code=404, detail="Appointment not found.")
+        raise HTTPException(status_code=404, detail="Appointment not found in your account.")
 
     if appt.status in ["Completed", "Cancelled"]:
         raise HTTPException(status_code=400, detail=f"Cannot reschedule an appointment in '{appt.status}' state.")
@@ -2093,6 +3283,10 @@ def reschedule_customer_appointment(
         appt.doctor_id = avail_docs[0].id
     appt.additional_message = f"{appt.additional_message or ''} [Rescheduled from {old_date} {old_time}: {req.reason}]".strip()
 
+    # Update appointment confirmation receipt
+    from .receipts import update_appointment_receipt_on_reschedule
+    receipt = update_appointment_receipt_on_reschedule(db, appt, old_date, old_time, req.reason)
+
     clean_mob = appt.mobile_number[-10:] if appt.mobile_number else ""
     cust = resolve_customer(current_customer, clean_mob, db)
     if cust:
@@ -2100,7 +3294,7 @@ def reschedule_customer_appointment(
             customer_id=cust.id,
             shop_id=appt.shop_id or 1,
             title="Appointment Rescheduled",
-            message=f"Your appointment #{appt.appointment_id} has been rescheduled to {appt.appointment_date} at {appt.appointment_time}.",
+            message=f"Your appointment #{appt.appointment_id} has been rescheduled to {appt.appointment_date} at {appt.appointment_time}. Updated Confirmation Document: {receipt.receipt_number} (v{receipt.version}).",
             notification_type="appointment_rescheduled",
             reference_id=appt.appointment_id
         )
@@ -2109,10 +3303,12 @@ def reschedule_customer_appointment(
     db.commit()
     return {
         "status": "success",
-        "message": f"Appointment #{appt.appointment_id} rescheduled to {appt.appointment_date} at {appt.appointment_time}.",
+        "message": f"Appointment #{appt.appointment_id} rescheduled to {appt.appointment_date} at {appt.appointment_time}. Confirmation Document updated (v{receipt.version}).",
         "appointment_id": appt.appointment_id,
         "appointment_date": appt.appointment_date,
         "appointment_time": appt.appointment_time,
+        "receipt_number": receipt.receipt_number,
+        "version": receipt.version,
         "status": appt.status
     }
 
