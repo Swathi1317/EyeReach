@@ -12,6 +12,21 @@ from ..db.models import Appointment, Doctor
 
 router = APIRouter(prefix="/api/appointments", tags=["EyeReach Appointments"])
 
+HOME_TEST_LOCATION_FEES = {
+    "metro_core": {"label": "Metro Core / City Center (0–5 km)", "fee": 199.0},
+    "suburban": {"label": "Suburban / City Limits (5–15 km)", "fee": 299.0},
+    "extended_suburbs": {"label": "Extended Suburbs (15–25 km)", "fee": 399.0},
+    "outer_region": {"label": "Outer Region / Outskirts (25+ km)", "fee": 499.0},
+}
+
+def resolve_home_test_fee(location_zone: Optional[str], fallback_fee: Optional[float] = None) -> float:
+    key = (location_zone or "").strip().lower()
+    if key in HOME_TEST_LOCATION_FEES:
+        return float(HOME_TEST_LOCATION_FEES[key]["fee"])
+    if fallback_fee is not None and fallback_fee > 0:
+        return float(fallback_fee)
+    return 299.0
+
 class FaceAnalysisData(BaseModel):
     face_shape: Optional[str] = None
     face_shape_confidence: Optional[float] = None
@@ -37,6 +52,9 @@ class AppointmentCreate(BaseModel):
     home_address: Optional[str] = Field(None, description="Full home address (required for home testing)")
     purpose: str = Field(..., min_length=2, description="Purpose of Meeting or Type of Test")
     additional_message: Optional[str] = Field(None, description="Optional extra message or health notes")
+    service_location_zone: Optional[str] = Field(default="suburban", description="Location tier for home eye test fee calculation")
+    consultation_fee: Optional[float] = Field(default=None, description="Home eye test cost alone (frames brought for free trial)")
+    payment_method: Optional[str] = Field(default="Cash / UPI on Visit", description="Payment method for home eye test fee")
     face_analysis: Optional[FaceAnalysisData] = Field(None, description="Automatically populated face analysis and sketch results")
     selected_frames: Optional[List[dict]] = Field(default_factory=list, description="Frames selected by customer from My Frame Picks to try at home")
 
@@ -56,6 +74,10 @@ class AppointmentResponse(BaseModel):
     additional_message: Optional[str] = None
     status: str
     created_at: str
+    consultation_fee: Optional[float] = 299.0
+    payment_method: Optional[str] = "Cash / UPI on Visit"
+    payment_status: Optional[str] = "Pending"
+    service_location_zone: Optional[str] = None
     
     # Selected frames from My Frame Picks to try at home
     selected_frames: Optional[List[dict]] = None
@@ -223,6 +245,11 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
     assigned_doc = db.query(Doctor).filter(Doctor.is_active == True).first()
     assigned_doc_id = assigned_doc.id if assigned_doc else None
 
+    computed_fee = resolve_home_test_fee(data.service_location_zone, data.consultation_fee)
+    pay_method = (data.payment_method or "Cash / UPI on Visit").strip()
+    is_online_paid = pay_method in ["UPI Online", "Store Direct UPI", "Credit Card", "Debit Card", "Net Banking"]
+    pay_status = "Paid" if is_online_paid else "Pending"
+
     # Persist to Database with Pending status (Requirement 4: must not automatically become Confirmed)
     new_appt = Appointment(
         appointment_id=new_appointment_id,
@@ -239,6 +266,10 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
         status="Pending",
         doctor_id=assigned_doc_id,
         selected_frames_json=selected_frames_str,
+        consultation_fee=computed_fee,
+        payment_method=pay_method,
+        payment_status=pay_status,
+        paid_at=datetime.datetime.utcnow() if is_online_paid else None,
         # Face Biometrics
         face_shape=fa.face_shape if fa else None,
         ipd_mm=fa.ipd_mm if fa else None,
@@ -275,6 +306,10 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
         additional_message=new_appt.additional_message,
         status=new_appt.status,
         created_at=new_appt.created_at.strftime("%Y-%m-%d %H:%M:%S") if new_appt.created_at else "",
+        consultation_fee=float(new_appt.consultation_fee if new_appt.consultation_fee is not None else 299.0),
+        payment_method=new_appt.payment_method,
+        payment_status=new_appt.payment_status,
+        service_location_zone=data.service_location_zone,
         selected_frames=unpack_selected_frames(new_appt.selected_frames_json),
         face_shape=new_appt.face_shape,
         ipd_mm=new_appt.ipd_mm,
@@ -332,6 +367,9 @@ def list_appointments(
             additional_message=r.additional_message,
             status=r.status,
             created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            consultation_fee=float(r.consultation_fee if r.consultation_fee is not None else 250.0),
+            payment_method=r.payment_method,
+            payment_status=r.payment_status,
             selected_frames=unpack_selected_frames(r.selected_frames_json),
             face_shape=r.face_shape,
             ipd_mm=r.ipd_mm,
@@ -383,6 +421,9 @@ def get_appointment_by_id(appointment_id: str, db: Session = Depends(get_db)):
         additional_message=appt.additional_message,
         status=appt.status,
         created_at=appt.created_at.strftime("%Y-%m-%d %H:%M:%S") if appt.created_at else "",
+        consultation_fee=float(appt.consultation_fee if appt.consultation_fee is not None else 250.0),
+        payment_method=appt.payment_method,
+        payment_status=appt.payment_status,
         selected_frames=unpack_selected_frames(appt.selected_frames_json),
         face_shape=appt.face_shape,
         ipd_mm=appt.ipd_mm,

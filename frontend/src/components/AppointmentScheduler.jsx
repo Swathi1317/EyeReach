@@ -51,6 +51,13 @@ const TIME_SLOTS = [
   '06:30 PM'
 ];
 
+const LOCATION_FEE_TIERS = [
+  { id: 'metro_core', label: 'Metro Core / City Center (0–5 km)', desc: 'Within 5 km of partner optical store', fee: 199 },
+  { id: 'suburban', label: 'Suburban / City Limits (5–15 km)', desc: 'Standard city residential visit', fee: 299 },
+  { id: 'extended_suburbs', label: 'Extended Suburbs (15–25 km)', desc: 'Extended doorstep optometrist travel', fee: 399 },
+  { id: 'outer_region', label: 'Outer Region / Outskirts (25+ km)', desc: 'Outstation / outer-zone visit', fee: 499 }
+];
+
 export default function AppointmentScheduler({ 
   onBack, 
   onOpenScan = null,
@@ -112,14 +119,59 @@ export default function AppointmentScheduler({
     return '';
   });
   const [additionalMessage, setAdditionalMessage] = useState(initialAdditionalMessage || '');
+  const [serviceLocationZone, setServiceLocationZone] = useState('suburban');
+  const [homeTestPaymentMethod, setHomeTestPaymentMethod] = useState('Cash / UPI on Visit');
+
+  const selectedLocationTier = LOCATION_FEE_TIERS.find(t => t.id === serviceLocationZone) || LOCATION_FEE_TIERS[1];
 
   // EyeReach Collection Integration
   const [availablePicks, setAvailablePicks] = useState([]);
   const [selectedFrameIds, setSelectedFrameIds] = useState(new Set());
   const [loadingPicks, setLoadingPicks] = useState(true);
 
-  // Fetch saved customer frame picks
+  // Sync user defaults if defaultUser changes
   useEffect(() => {
+    if (defaultUser) {
+      if (!fullName && (defaultUser.name || defaultUser.owner_name)) {
+        setFullName(defaultUser.name || defaultUser.owner_name);
+      }
+      if (!mobileNumber && (defaultUser.mobile || defaultUser.mobile_number)) {
+        setMobileNumber(defaultUser.mobile || defaultUser.mobile_number);
+      }
+      if (!email && defaultUser.email) {
+        setEmail(defaultUser.email);
+      }
+      if (!homeAddress && (defaultUser.address || defaultUser.shop_address)) {
+        setHomeAddress(defaultUser.address || defaultUser.shop_address);
+      }
+    }
+  }, [defaultUser]);
+
+  // Fetch saved customer frame picks and merge with preSelectedFrames
+  useEffect(() => {
+    const preMap = new Map();
+    if (preSelectedFrames && preSelectedFrames.length > 0) {
+      preSelectedFrames.forEach(f => {
+        const pId = String(f.product_id || f.id);
+        preMap.set(pId, {
+          product_id: pId,
+          id: f.id || pId,
+          name: f.name,
+          brand: f.brand,
+          shape: f.shape || f.category,
+          color: f.color,
+          price: f.price,
+          material: f.material,
+          front_image: f.front_image || f.image,
+          lens_width_mm: f.lens_width_mm,
+          bridge_width_mm: f.bridge_width_mm,
+          temple_length_mm: f.temple_length_mm
+        });
+      });
+      setAvailablePicks(Array.from(preMap.values()));
+      setSelectedFrameIds(new Set(Array.from(preMap.keys()).slice(0, 10)));
+    }
+
     const token = localStorage.getItem('smartframe_token');
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
     const params = defaultUser?.mobile ? { customer_mobile: defaultUser.mobile } : {};
@@ -127,30 +179,9 @@ export default function AppointmentScheduler({
     axios.get('/api/customer/picks', { headers, params })
       .then((res) => {
         const picksList = res.data?.picks || [];
-        const combinedMap = new Map();
+        const combinedMap = new Map(preMap);
 
-        // 1. Prioritize pre-selected frames passed from scan recommendations or boutique
-        if (preSelectedFrames && preSelectedFrames.length > 0) {
-          preSelectedFrames.forEach(f => {
-            const pId = String(f.product_id || f.id);
-            combinedMap.set(pId, {
-              product_id: pId,
-              id: f.id || pId,
-              name: f.name,
-              brand: f.brand,
-              shape: f.shape || f.category,
-              color: f.color,
-              price: f.price,
-              material: f.material,
-              front_image: f.front_image || f.image,
-              lens_width_mm: f.lens_width_mm,
-              bridge_width_mm: f.bridge_width_mm,
-              temple_length_mm: f.temple_length_mm
-            });
-          });
-        }
-
-        // 2. Add saved picks from customer collection
+        // Add saved picks from customer collection
         picksList.forEach(p => {
           const pId = String(p.product_id || p.id);
           if (!combinedMap.has(pId)) {
@@ -216,6 +247,8 @@ export default function AppointmentScheduler({
     setAppointmentDate('');
     setAppointmentTime('10:30 AM');
     setHomeAddress(defaultUser?.address || defaultUser?.shop_address || '');
+    setServiceLocationZone('suburban');
+    setHomeTestPaymentMethod('Cash / UPI on Visit');
     setPurpose(PURPOSE_OPTIONS[0]);
     setCustomPurpose('');
     setAdditionalMessage('');
@@ -306,6 +339,9 @@ export default function AppointmentScheduler({
         home_address: homeAddress.trim(),
         purpose: finalPurpose,
         additional_message: additionalMessage.trim() || null,
+        service_location_zone: selectedLocationTier.id,
+        consultation_fee: selectedLocationTier.fee,
+        payment_method: homeTestPaymentMethod,
         selected_frames: chosenFrames.map(f => ({
           product_id: f.product_id || f.id,
           brand: f.brand,
@@ -724,6 +760,18 @@ export default function AppointmentScheduler({
                         <MapPin size={16} color="#2563eb" style={{ marginTop: '2px', flexShrink: 0 }} />
                         {confirmationData.home_address}
                       </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>
+                      Home Eye Test Fee (Trial Frames: ₹0 Upfront)
+                    </div>
+                    <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#059669', marginTop: '2px' }}>
+                      ₹{confirmationData.consultation_fee || selectedLocationTier.fee} ({confirmationData.payment_method || homeTestPaymentMethod})
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#475569', marginTop: '1px' }}>
+                      No payment needed for trial frames — pay only if you select a frame to buy.
                     </div>
                   </div>
                 </div>
@@ -1278,10 +1326,11 @@ export default function AppointmentScheduler({
                     margin: 0,
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '8px'
+                    gap: '8px',
+                    flexWrap: 'wrap'
                   }}>
                     <Glasses size={18} color="#2563eb" />
-                    3. Select Frames for Doorstep Trial (from My Collection)
+                    <span>3. Select Frames for Doorstep Trial (₹0 Upfront — Trial Only)</span>
                   </h3>
 
                   {availablePicks.length > 0 && (
@@ -1591,6 +1640,104 @@ export default function AppointmentScheduler({
                   <span style={{ fontSize: '0.74rem', color: '#64748b' }}>
                     Our mobile optometrist will arrive at this address with your selected trial frames and testing equipment.
                   </span>
+                </div>
+
+                {/* Location Zone & Home Eye Test Fee Calculation (Trial Frames = ₹0, Pay Home Test Cost Only) */}
+                <div style={{
+                  marginTop: '1.25rem',
+                  padding: '1.1rem',
+                  backgroundColor: '#eff6ff',
+                  border: '1.5px solid #bfdbfe',
+                  borderRadius: '14px'
+                }}>
+                  <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0f2a56', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <MapPin size={16} color="#2563eb" />
+                    <span>Service Location Zone &amp; Home Eye Test Cost</span>
+                  </div>
+                  <p style={{ margin: '0 0 10px 0', fontSize: '0.77rem', color: '#1e3a8a', lineHeight: 1.4 }}>
+                    Selected frames are brought strictly for <strong>free home trial (₹0 upfront)</strong> — you do not pay for all the glasses. Only the home eye test fee applies based on your location:
+                  </p>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px', marginBottom: '12px' }}>
+                    {LOCATION_FEE_TIERS.map((tier) => {
+                      const active = serviceLocationZone === tier.id;
+                      return (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          onClick={() => setServiceLocationZone(tier.id)}
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '10px',
+                            border: active ? '2px solid #0f2a56' : '1px solid #cbd5e1',
+                            backgroundColor: active ? '#ffffff' : '#f8fafc',
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            boxShadow: active ? '0 2px 8px rgba(15, 42, 86, 0.12)' : 'none'
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                            <span style={{ fontSize: '0.78rem', fontWeight: 800, color: active ? '#0f2a56' : '#1e293b' }}>
+                              {tier.label}
+                            </span>
+                            <span style={{ fontSize: '0.84rem', fontWeight: 900, color: '#2563eb' }}>
+                              ₹{tier.fee}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '0.70rem', color: '#64748b', marginTop: '3px' }}>
+                            {tier.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div style={{
+                    backgroundColor: '#ffffff',
+                    borderRadius: '10px',
+                    padding: '10px 12px',
+                    border: '1px solid #dbeafe',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                    fontSize: '0.80rem'
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}>
+                      <span>Trial Spectacle Frames ({selectedFrameIds.size} selected):</span>
+                      <strong style={{ color: '#059669' }}>₹0 (Free Home Trial — No Frame Payment)</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}>
+                      <span>Home Eye Test Cost ({selectedLocationTier.label}):</span>
+                      <strong style={{ color: '#0f2a56' }}>₹{selectedLocationTier.fee}</strong>
+                    </div>
+                    <div style={{ borderTop: '1px dashed #cbd5e1', paddingTop: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.92rem' }}>
+                      <strong style={{ color: '#0f2a56' }}>Total Home Eye Test Fee Only:</strong>
+                      <strong style={{ color: '#0f2a56', fontSize: '1.05rem' }}>₹{selectedLocationTier.fee}</strong>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '4px', alignItems: 'center' }}>
+                      <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#475569' }}>Pay Home Test Fee Via:</span>
+                      {['Cash / UPI on Visit', 'UPI Online'].map((pm) => (
+                        <button
+                          key={pm}
+                          type="button"
+                          onClick={() => setHomeTestPaymentMethod(pm)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '999px',
+                            border: homeTestPaymentMethod === pm ? '1.5px solid #0f2a56' : '1px solid #cbd5e1',
+                            background: homeTestPaymentMethod === pm ? '#0f2a56' : '#ffffff',
+                            color: homeTestPaymentMethod === pm ? '#ffffff' : '#334155',
+                            fontSize: '0.74rem',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {pm}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
 
                 {/* Purpose of Home Visit */}
@@ -1907,7 +2054,7 @@ export default function AppointmentScheduler({
                   ) : (
                     <>
                       <CheckCircle2 size={18} />
-                      Schedule Home Visit Appointment
+                      Schedule Home Eye Test &amp; Trial (Fee: ₹{selectedLocationTier.fee})
                     </>
                   )}
                 </button>

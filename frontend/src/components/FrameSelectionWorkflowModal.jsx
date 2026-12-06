@@ -578,7 +578,7 @@ export default function FrameSelectionWorkflowModal({
                         <span>NO, I DON'T NEED AN EYE TEST.</span>
                       </div>
                       <div style={{ fontSize: '0.78rem', color: '#475569', marginTop: '6px', lineHeight: 1.4 }}>
-                        I already have my prescription or need plain/reading frames. Complete the quick questionnaire once (upload prescription image &amp; choose purpose) for all {selectedFrames.length} frames.
+                        I already have my prescription or need plain/reading frames. Answer the quick questionnaire once to add all {selectedFrames.length} frames to your Cart and proceed to purchase &amp; payment.
                       </div>
                     </div>
                     <div
@@ -591,18 +591,24 @@ export default function FrameSelectionWorkflowModal({
                         color: '#2563eb'
                       }}
                     >
-                      <span>Open Questionnaire &amp; Add All ({selectedFrames.length})</span>
+                      <span>Answer Questionnaire &amp; Proceed to Cart ({selectedFrames.length})</span>
                       <ArrowRight size={14} />
                     </div>
                   </button>
 
-                  {/* OPTION B: YES */}
+                  {/* OPTION B: YES -> Skip questionnaire & go straight to Home Test Appointment (Trial only, Location-based Home Test Cost) */}
                   <button
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => {
-                      setNeedsEyeTestChoice(true);
-                      setStep('testing_questionnaire');
+                      onClose();
+                      if (onBookAppointment) {
+                        onBookAppointment(selectedFrames, {
+                          purpose: 'Comprehensive Home Eye & Vision Exam',
+                          additionalMessage: `Direct Home Eye Test & Trial Appointment for ${selectedFrames.length} selected frame(s) (No frame payment required upfront; home eye test cost only based on location).`,
+                          needsEyeTest: true
+                        });
+                      }
                     }}
                     style={{
                       padding: '1.1rem 1rem',
@@ -648,7 +654,7 @@ export default function FrameSelectionWorkflowModal({
                           lineHeight: 1.4
                         }}
                       >
-                        Answer our quick eye-testing questionnaire once for all {selectedFrames.length} frames before adding them together to your cart.
+                        No questionnaire needed. Directly book your home eye test appointment — selected {selectedFrames.length} frames come for free home trial (no frame payment required; only location-based home eye test fee applies).
                       </div>
                     </div>
                     <div
@@ -661,7 +667,7 @@ export default function FrameSelectionWorkflowModal({
                         color: '#93c5fd'
                       }}
                     >
-                      <span>Open Testing Questionnaire (Once)</span>
+                      <span>Book Home Test &amp; Appointment Directly</span>
                       <ArrowRight size={14} />
                     </div>
                   </button>
@@ -687,11 +693,11 @@ export default function FrameSelectionWorkflowModal({
                   <span>
                     {needsEyeTestChoice
                       ? `One Combined Eye Testing Questionnaire (${selectedFrames.length} Frames Selected)`
-                      : `One Combined Eyewear Questionnaire (${selectedFrames.length} Frames • No Eye Test Needed)`}
+                      : `One Combined Eyewear Questionnaire (${selectedFrames.length} Frames • Purchase & Payment)`}
                   </span>
                 </div>
                 <p style={{ margin: '4px 0 0', fontSize: '0.78rem', color: '#1e3a8a', lineHeight: 1.4 }}>
-                  This questionnaire is answered <strong>only once</strong> for all {selectedFrames.length} selected frames. Your answers{needsEyeTestChoice ? '' : ' and uploaded prescription image'} will be automatically associated with the complete frame selection in your shopping cart.
+                  This questionnaire is answered <strong>only once</strong> for all {selectedFrames.length} selected frames. After submitting, all selected frames move to your Shopping Cart so you can proceed directly to purchase &amp; payment.
                 </p>
               </div>
 
