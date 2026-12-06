@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import {
   Glasses,
@@ -15,7 +15,9 @@ import {
   Check,
   Upload,
   Image as ImageIcon,
-  AlertTriangle
+  AlertTriangle,
+  Calendar,
+  CreditCard
 } from 'lucide-react';
 
 export default function FrameSelectionWorkflowModal({
@@ -27,20 +29,21 @@ export default function FrameSelectionWorkflowModal({
   ipdMm = null,
   customerUser = null,
   onViewCart,
+  onProceedToPayment,
+  onBookAppointment,
   onAddedToCart
 }) {
-  if (!isOpen) return null;
-
   // Workflow steps:
   // 1. 'review_and_ask': Review selected frames & prompt "Would you like to have an eye test?"
-  // 2. 'testing_questionnaire': If YES -> One combined eye-testing questionnaire
-  // 3. 'success_confirmation': Success state showing all frames added to cart with "View Shopping Cart" button
+  // 2. 'testing_questionnaire': Combined eyewear & eye-testing questionnaire
+  // 3. 'success_confirmation': Success state with direct Cart, Payment, and Appointment actions
   const [step, setStep] = useState('review_and_ask');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
   const [addedCount, setAddedCount] = useState(0);
   const [addedNeedsEyeTest, setAddedNeedsEyeTest] = useState(false);
   const [needsEyeTestChoice, setNeedsEyeTestChoice] = useState(true);
+  const errorBannerRef = useRef(null);
 
   // Questionnaire state
   const [lastEyeCheck, setLastEyeCheck] = useState('within_3_months'); // 'within_3_months' | 'more_than_3_months' | 'never'
@@ -56,6 +59,24 @@ export default function FrameSelectionWorkflowModal({
   const [selectedSymptoms, setSelectedSymptoms] = useState([]);
   const [glassesPurpose, setGlassesPurpose] = useState('Everyday / General use');
   const [customerNotes, setCustomerNotes] = useState('');
+
+  // Reset transient modal workflow state cleanly each time modal opens
+  useEffect(() => {
+    if (isOpen) {
+      setStep('review_and_ask');
+      setSubmitError(null);
+      setRxUploadError(null);
+      setIsSubmitting(false);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (submitError && errorBannerRef.current) {
+      errorBannerRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [submitError]);
+
+  if (!isOpen) return null;
 
   const handleRxImageUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -151,8 +172,19 @@ export default function FrameSelectionWorkflowModal({
 
     try {
       const token = localStorage.getItem('smartframe_token');
+      if (!token) {
+        setSubmitError('Please sign in with your Name and Mobile Number first so your selected frames can be saved to your Cart and Appointment.');
+        setIsSubmitting(false);
+        return;
+      }
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
       const productIds = selectedFrames.map((f) => (f.db_id != null ? f.db_id : (f.product_id || f.id))).filter(id => id != null && id !== '');
+
+      if (productIds.length === 0) {
+        setSubmitError('No valid frame IDs found in your selection. Please re-select frames and try again.');
+        setIsSubmitting(false);
+        return;
+      }
 
       const questionnairePayload = {
         purpose: glassesPurpose,
@@ -290,6 +322,7 @@ export default function FrameSelectionWorkflowModal({
         <div style={{ flex: 1, overflowY: 'auto', padding: '1.5rem' }}>
           {submitError && (
             <div
+              ref={errorBannerRef}
               style={{
                 marginBottom: '1rem',
                 padding: '10px 14px',
@@ -297,7 +330,8 @@ export default function FrameSelectionWorkflowModal({
                 border: '1px solid #fecaca',
                 borderRadius: '8px',
                 color: '#dc2626',
-                fontSize: '0.84rem'
+                fontSize: '0.84rem',
+                fontWeight: 600
               }}
             >
               ⚠️ {submitError}
@@ -410,7 +444,7 @@ export default function FrameSelectionWorkflowModal({
                           style={{
                             fontSize: '0.70rem',
                             fontWeight: 800,
-                            color: '#0d9488',
+                            color: '#2563eb',
                             textTransform: 'uppercase'
                           }}
                         >
@@ -641,14 +675,14 @@ export default function FrameSelectionWorkflowModal({
             <form onSubmit={handleSubmitQuestionnaire}>
               <div
                 style={{
-                  background: '#f0fdfa',
-                  border: '1px solid #99f6e4',
+                  background: '#eff6ff',
+                  border: '1px solid #bfdbfe',
                   borderRadius: '12px',
                   padding: '1rem',
                   marginBottom: '1.25rem'
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#0f766e', fontWeight: 800, fontSize: '0.88rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#0f2a56', fontWeight: 800, fontSize: '0.88rem' }}>
                   <Stethoscope size={16} />
                   <span>
                     {needsEyeTestChoice
@@ -656,7 +690,7 @@ export default function FrameSelectionWorkflowModal({
                       : `One Combined Eyewear Questionnaire (${selectedFrames.length} Frames • No Eye Test Needed)`}
                   </span>
                 </div>
-                <p style={{ margin: '4px 0 0', fontSize: '0.78rem', color: '#115e59', lineHeight: 1.4 }}>
+                <p style={{ margin: '4px 0 0', fontSize: '0.78rem', color: '#1e3a8a', lineHeight: 1.4 }}>
                   This questionnaire is answered <strong>only once</strong> for all {selectedFrames.length} selected frames. Your answers{needsEyeTestChoice ? '' : ' and uploaded prescription image'} will be automatically associated with the complete frame selection in your shopping cart.
                 </p>
               </div>
@@ -666,7 +700,7 @@ export default function FrameSelectionWorkflowModal({
                 <label style={{ display: 'block', fontWeight: 800, fontSize: '0.88rem', color: '#0f172a', marginBottom: '6px' }}>
                   1. Have you checked your eyes within the last 3 months?
                 </label>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
                   {[
                     { id: 'within_3_months', label: 'Yes, within last 3 months', desc: 'Recent prescription' },
                     { id: 'more_than_3_months', label: 'No, > 3 months ago', desc: 'New power check recommended' },
@@ -679,13 +713,13 @@ export default function FrameSelectionWorkflowModal({
                       style={{
                         padding: '10px 8px',
                         borderRadius: '8px',
-                        border: lastEyeCheck === opt.id ? '2px solid #0d9488' : '1px solid #cbd5e1',
-                        background: lastEyeCheck === opt.id ? '#f0fdfa' : '#ffffff',
+                        border: lastEyeCheck === opt.id ? '2px solid #2563eb' : '1px solid #cbd5e1',
+                        background: lastEyeCheck === opt.id ? '#eff6ff' : '#ffffff',
                         cursor: 'pointer',
                         textAlign: 'left'
                       }}
                     >
-                      <div style={{ fontWeight: 800, fontSize: '0.78rem', color: lastEyeCheck === opt.id ? '#0f766e' : '#1e293b' }}>
+                      <div style={{ fontWeight: 800, fontSize: '0.78rem', color: lastEyeCheck === opt.id ? '#0f2a56' : '#1e293b' }}>
                         {opt.label}
                       </div>
                       <div style={{ fontSize: '0.70rem', color: '#64748b', marginTop: '2px' }}>{opt.desc}</div>
@@ -699,20 +733,20 @@ export default function FrameSelectionWorkflowModal({
                 <label style={{ display: 'block', fontWeight: 800, fontSize: '0.88rem', color: '#0f172a', marginBottom: '6px' }}>
                   2. Do you have an existing prescription?
                 </label>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: hasExistingRx ? '10px' : '0' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '8px', marginBottom: hasExistingRx ? '10px' : '0' }}>
                   <button
                     type="button"
                     onClick={() => setHasExistingRx(true)}
                     style={{
                       padding: '10px 12px',
                       borderRadius: '8px',
-                      border: hasExistingRx === true ? '2px solid #0d9488' : '1px solid #cbd5e1',
-                      background: hasExistingRx === true ? '#f0fdfa' : '#ffffff',
+                      border: hasExistingRx === true ? '2px solid #2563eb' : '1px solid #cbd5e1',
+                      background: hasExistingRx === true ? '#eff6ff' : '#ffffff',
                       cursor: 'pointer',
                       textAlign: 'left'
                     }}
                   >
-                    <div style={{ fontWeight: 800, fontSize: '0.82rem', color: hasExistingRx === true ? '#0f766e' : '#1e293b' }}>
+                    <div style={{ fontWeight: 800, fontSize: '0.82rem', color: hasExistingRx === true ? '#0f2a56' : '#1e293b' }}>
                       Yes, I have an existing prescription
                     </div>
                     <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Upload an image / photo of your prescription</div>
@@ -723,13 +757,13 @@ export default function FrameSelectionWorkflowModal({
                     style={{
                       padding: '10px 12px',
                       borderRadius: '8px',
-                      border: hasExistingRx === false ? '2px solid #0d9488' : '1px solid #cbd5e1',
-                      background: hasExistingRx === false ? '#f0fdfa' : '#ffffff',
+                      border: hasExistingRx === false ? '2px solid #2563eb' : '1px solid #cbd5e1',
+                      background: hasExistingRx === false ? '#eff6ff' : '#ffffff',
                       cursor: 'pointer',
                       textAlign: 'left'
                     }}
                   >
-                    <div style={{ fontWeight: 800, fontSize: '0.82rem', color: hasExistingRx === false ? '#0f766e' : '#1e293b' }}>
+                    <div style={{ fontWeight: 800, fontSize: '0.82rem', color: hasExistingRx === false ? '#0f2a56' : '#1e293b' }}>
                       {needsEyeTestChoice
                         ? 'No, I need a fresh eye test'
                         : 'No prescription needed (Zero power / Plain lenses)'}
@@ -745,7 +779,7 @@ export default function FrameSelectionWorkflowModal({
                 {hasExistingRx === true && (
                   <div style={{ background: '#f8fafc', padding: '14px', borderRadius: '10px', border: '1px solid #cbd5e1', marginTop: '8px' }}>
                     <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0f172a', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <ImageIcon size={16} color="#0d9488" />
+                      <ImageIcon size={16} color="#2563eb" />
                       <span>Upload Prescription Image</span>
                     </div>
                     <div style={{ fontSize: '0.74rem', color: '#475569', marginBottom: '10px', lineHeight: 1.4 }}>
@@ -771,7 +805,7 @@ export default function FrameSelectionWorkflowModal({
                           gap: '6px',
                           padding: '18px 14px',
                           borderRadius: '10px',
-                          border: '2px dashed #0d9488',
+                          border: '2px dashed #2563eb',
                           background: '#ffffff',
                           cursor: isUploadingRx ? 'wait' : 'pointer',
                           textAlign: 'center',
@@ -780,14 +814,14 @@ export default function FrameSelectionWorkflowModal({
                       >
                         {isUploadingRx ? (
                           <>
-                            <Loader2 size={24} color="#0d9488" className="animate-spin" />
-                            <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0f766e' }}>
+                            <Loader2 size={24} color="#2563eb" className="animate-spin" />
+                            <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0f2a56' }}>
                               Uploading & verifying prescription image...
                             </div>
                           </>
                         ) : (
                           <>
-                            <Upload size={24} color="#0d9488" />
+                            <Upload size={24} color="#2563eb" />
                             <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a' }}>
                               Click to Upload Prescription Image
                             </div>
@@ -856,9 +890,9 @@ export default function FrameSelectionWorkflowModal({
                             style={{
                               padding: '5px 10px',
                               borderRadius: '6px',
-                              border: '1px solid #0d9488',
-                              background: '#f0fdfa',
-                              color: '#0f766e',
+                              border: '1px solid #2563eb',
+                              background: '#eff6ff',
+                              color: '#0f2a56',
                               fontSize: '0.74rem',
                               fontWeight: 700,
                               cursor: 'pointer'
@@ -950,22 +984,22 @@ export default function FrameSelectionWorkflowModal({
                         style={{
                           padding: '8px 10px',
                           borderRadius: '8px',
-                          border: isChecked ? '2px solid #0d9488' : '1px solid #cbd5e1',
-                          background: isChecked ? '#f0fdfa' : '#ffffff',
+                          border: isChecked ? '2px solid #2563eb' : '1px solid #cbd5e1',
+                          background: isChecked ? '#eff6ff' : '#ffffff',
                           cursor: 'pointer',
                           display: 'flex',
                           alignItems: 'center',
                           gap: '8px',
                           fontSize: '0.78rem',
                           fontWeight: isChecked ? 700 : 500,
-                          color: isChecked ? '#0f766e' : '#334155'
+                          color: isChecked ? '#0f2a56' : '#334155'
                         }}
                       >
                         <input
                           type="checkbox"
                           checked={isChecked}
                           onChange={() => {}}
-                          style={{ accentColor: '#0d9488' }}
+                          style={{ accentColor: '#2563eb' }}
                         />
                         <span>{sym}</span>
                       </div>
@@ -1024,7 +1058,23 @@ export default function FrameSelectionWorkflowModal({
               </div>
 
               {/* Questionnaire Action Buttons */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '1rem', borderTop: '1px solid #e2e8f0' }}>
+              {submitError && (
+                <div
+                  style={{
+                    marginBottom: '0.85rem',
+                    padding: '10px 12px',
+                    backgroundColor: '#fef2f2',
+                    border: '1px solid #fecaca',
+                    borderRadius: '8px',
+                    color: '#dc2626',
+                    fontSize: '0.82rem',
+                    fontWeight: 600
+                  }}
+                >
+                  ⚠️ {submitError}
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', paddingTop: '1rem', borderTop: '1px solid #e2e8f0' }}>
                 <button
                   type="button"
                   onClick={() => setStep('review_and_ask')}
@@ -1104,7 +1154,7 @@ export default function FrameSelectionWorkflowModal({
                   margin: '0 0 8px 0',
                   fontSize: '1.40rem',
                   fontWeight: 900,
-                  color: '#064e3b'
+                  color: '#0f2a56'
                 }}
               >
                 {addedNeedsEyeTest
@@ -1164,7 +1214,7 @@ export default function FrameSelectionWorkflowModal({
                       <div style={{ fontSize: '0.74rem', fontWeight: 700, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {f.name}
                       </div>
-                      <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#0d9488' }}>
+                      <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#2563eb' }}>
                         ₹{f.price}
                       </div>
                     </div>
@@ -1173,7 +1223,7 @@ export default function FrameSelectionWorkflowModal({
               </div>
 
               {/* Action Buttons */}
-              <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', justifyContent: 'center', gap: '10px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   onClick={() => {
@@ -1181,12 +1231,12 @@ export default function FrameSelectionWorkflowModal({
                     if (onViewCart) onViewCart();
                   }}
                   style={{
-                    padding: '0.85rem 1.8rem',
+                    padding: '0.82rem 1.4rem',
                     borderRadius: '10px',
                     border: 'none',
                     background: '#0f2a56',
                     color: '#ffffff',
-                    fontSize: '0.94rem',
+                    fontSize: '0.90rem',
                     fontWeight: 800,
                     cursor: 'pointer',
                     display: 'flex',
@@ -1199,11 +1249,68 @@ export default function FrameSelectionWorkflowModal({
                   <span>View Shopping Cart ({addedCount}) →</span>
                 </button>
 
+                {onProceedToPayment && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onProceedToPayment();
+                    }}
+                    style={{
+                      padding: '0.82rem 1.4rem',
+                      borderRadius: '10px',
+                      border: 'none',
+                      background: '#2563eb',
+                      color: '#ffffff',
+                      fontSize: '0.90rem',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      boxShadow: '0 4px 14px rgba(37, 99, 235, 0.25)'
+                    }}
+                  >
+                    <CreditCard size={18} />
+                    <span>Proceed to Payment →</span>
+                  </button>
+                )}
+
+                {onBookAppointment && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onBookAppointment(selectedFrames, {
+                        purpose: glassesPurpose,
+                        additionalMessage: customerNotes,
+                        needsEyeTest: addedNeedsEyeTest
+                      });
+                    }}
+                    style={{
+                      padding: '0.82rem 1.4rem',
+                      borderRadius: '10px',
+                      border: '1.5px solid #2563eb',
+                      background: '#eff6ff',
+                      color: '#0f2a56',
+                      fontSize: '0.90rem',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px'
+                    }}
+                  >
+                    <Calendar size={18} color="#2563eb" />
+                    <span>{addedNeedsEyeTest ? 'Book Eye Test Appointment →' : 'Book Home Visit / Appointment →'}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={onClose}
                   style={{
-                    padding: '0.85rem 1.4rem',
+                    padding: '0.82rem 1.25rem',
                     borderRadius: '10px',
                     border: '1px solid #cbd5e1',
                     background: '#ffffff',

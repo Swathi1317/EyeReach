@@ -52,7 +52,9 @@ export default function CustomerPortal({
   onOpenAppointment,
   detectedFaceData,
   autoOpenCart = false,
-  onCartDrawerClosed
+  onCartDrawerClosed,
+  autoOpenCheckout = false,
+  onCheckoutModalOpened
 }) {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -97,6 +99,7 @@ export default function CustomerPortal({
   const [showCartDrawer, setShowCartDrawer] = useState(false);
   const [cartLoading, setCartLoading] = useState(false);
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
+  const [pendingAutoCheckout, setPendingAutoCheckout] = useState(false);
 
   useEffect(() => {
     if (autoOpenCart) {
@@ -104,6 +107,28 @@ export default function CustomerPortal({
       setShowCartDrawer(true);
     }
   }, [autoOpenCart]);
+
+  useEffect(() => {
+    if (autoOpenCheckout) {
+      setPendingAutoCheckout(true);
+      fetchCart();
+    }
+  }, [autoOpenCheckout]);
+
+  useEffect(() => {
+    if (pendingAutoCheckout && cartItems.length > 0) {
+      const missingReqItem = cartItems.find(i => !i.has_requirement);
+      setPendingAutoCheckout(false);
+      if (onCheckoutModalOpened) onCheckoutModalOpened();
+      if (missingReqItem) {
+        setShowCartDrawer(true);
+        handleEditCartItemAnswers(missingReqItem);
+      } else {
+        setShowCartDrawer(false);
+        setCheckoutModalOpen(true);
+      }
+    }
+  }, [pendingAutoCheckout, cartItems]);
 
   const closeCartDrawer = () => {
     setShowCartDrawer(false);
@@ -135,6 +160,19 @@ export default function CustomerPortal({
   });
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [checkoutResult, setCheckoutResult] = useState(null);
+
+  // Sync checkout customer contact fields when customerUser or modal opens
+  useEffect(() => {
+    if (customerUser || checkoutModalOpen) {
+      setCheckoutForm((prev) => ({
+        ...prev,
+        name: prev.name || customerUser?.name || '',
+        mobile: prev.mobile || customerUser?.mobile || '',
+        email: prev.email || customerUser?.email || '',
+        address: prev.address || customerUser?.address || ''
+      }));
+    }
+  }, [customerUser, checkoutModalOpen]);
 
   // Customer Orders & Delivery Status (Correction 1 & 8)
   const [orders, setOrders] = useState([]);
@@ -2690,7 +2728,7 @@ export default function CustomerPortal({
       {/* ----------------- SHOPPING CART DRAWER (EyeReach Redesign) ----------------- */}
       {showCartDrawer && (
         <div
-          onClick={() => setShowCartDrawer(false)}
+          onClick={closeCartDrawer}
           style={{
             position: 'fixed',
             inset: 0,
@@ -2739,7 +2777,7 @@ export default function CustomerPortal({
               </div>
               <button
                 type="button"
-                onClick={() => setShowCartDrawer(false)}
+                onClick={closeCartDrawer}
                 style={{ background: 'rgba(255,255,255,0.12)', border: 'none', borderRadius: '8px', padding: '5px', color: '#e2e8f0', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
               >
                 <X size={20} />
@@ -2772,7 +2810,7 @@ export default function CustomerPortal({
                   </p>
                   <button
                     type="button"
-                    onClick={() => setShowCartDrawer(false)}
+                    onClick={closeCartDrawer}
                     style={{
                       padding: '0.65rem 1.4rem',
                       background: '#0f2a56',
@@ -3170,12 +3208,12 @@ export default function CustomerPortal({
                   <span>₹{cartTotal}</span>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: trialCount > 0 ? '1fr 1fr' : '1fr', gap: '8px' }}>
-                  {trialCount > 0 && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
+                  {trialCount > 0 ? (
                     <button
                       type="button"
                       onClick={() => {
-                        setShowCartDrawer(false);
+                        closeCartDrawer();
                         setServiceCategory('frame_trial');
                         setShowHomeServicesModal(true);
                       }}
@@ -3196,6 +3234,31 @@ export default function CustomerPortal({
                     >
                       <Home size={15} color="#2563eb" />
                       <span>Book Trial ({trialCount})</span>
+                    </button>
+                  ) : onOpenAppointment && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeCartDrawer();
+                        onOpenAppointment(cartItems);
+                      }}
+                      style={{
+                        padding: '0.75rem',
+                        background: '#eff6ff',
+                        color: '#0f2a56',
+                        border: '1px solid #bfdbfe',
+                        borderRadius: '10px',
+                        fontWeight: 800,
+                        fontSize: '0.84rem',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px'
+                      }}
+                    >
+                      <Calendar size={15} color="#2563eb" />
+                      <span>Book Home Visit / Eye Test</span>
                     </button>
                   )}
 
@@ -3300,7 +3363,7 @@ export default function CustomerPortal({
                   ))}
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' }}>
                   <button
                     type="button"
                     onClick={() => {
@@ -3321,6 +3384,28 @@ export default function CustomerPortal({
                   >
                     View in Order History
                   </button>
+
+                  {onOpenAppointment && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckoutModalOpen(false);
+                        setCheckoutResult(null);
+                        onOpenAppointment([]);
+                      }}
+                      style={{
+                        padding: '0.75rem 1rem',
+                        background: '#eff6ff',
+                        color: '#0f2a56',
+                        border: '1.5px solid #2563eb',
+                        borderRadius: '10px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Book Home Eye Test / Visit
+                    </button>
+                  )}
 
                   <button
                     type="button"

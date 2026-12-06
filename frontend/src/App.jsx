@@ -516,6 +516,7 @@ function App() {
   const [selectedScanFrames, setSelectedScanFrames] = useState([]);
   const [showFrameSelectionModal, setShowFrameSelectionModal] = useState(false);
   const [openCartOnCatalog, setOpenCartOnCatalog] = useState(false);
+  const [openCheckoutOnCatalog, setOpenCheckoutOnCatalog] = useState(false);
   const [appointmentTestingRequirements, setAppointmentTestingRequirements] = useState(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -3987,6 +3988,8 @@ function App() {
           customerUser={currentUser}
           autoOpenCart={openCartOnCatalog}
           onCartDrawerClosed={() => setOpenCartOnCatalog(false)}
+          autoOpenCheckout={openCheckoutOnCatalog}
+          onCheckoutModalOpened={() => setOpenCheckoutOnCatalog(false)}
           onOpenAppointment={(frames) => {
             if (frames && Array.isArray(frames)) {
               setHomeVisitSelectedFrames(frames);
@@ -6874,8 +6877,25 @@ function App() {
           customerUser={currentUser}
           onViewCart={() => {
             setShowFrameSelectionModal(false);
+            setOpenCheckoutOnCatalog(false);
             setOpenCartOnCatalog(true);
             setActiveView('catalog');
+          }}
+          onProceedToPayment={() => {
+            setShowFrameSelectionModal(false);
+            setOpenCartOnCatalog(false);
+            setOpenCheckoutOnCatalog(true);
+            setActiveView('catalog');
+          }}
+          onBookAppointment={(frames, reqInfo) => {
+            setShowFrameSelectionModal(false);
+            if (frames && Array.isArray(frames) && frames.length > 0) {
+              setHomeVisitSelectedFrames(frames);
+            }
+            if (reqInfo) {
+              setAppointmentTestingRequirements(reqInfo);
+            }
+            setActiveView('appointment');
           }}
           onAddedToCart={() => {
             // Cart items added
