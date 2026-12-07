@@ -56,6 +56,30 @@ def ensure_schema_migrations():
                     conn.execute(text("ALTER TABLE products ADD COLUMN view_count INTEGER DEFAULT 0;"))
                 if "selection_count" not in p_cols:
                     conn.execute(text("ALTER TABLE products ADD COLUMN selection_count INTEGER DEFAULT 0;"))
+                if "cost_price" not in p_cols:
+                    conn.execute(text("ALTER TABLE products ADD COLUMN cost_price FLOAT;"))
+                if "category" not in p_cols:
+                    conn.execute(text("ALTER TABLE products ADD COLUMN category VARCHAR(80);"))
+                if "is_sample_demo" not in p_cols:
+                    conn.execute(text("ALTER TABLE products ADD COLUMN is_sample_demo BOOLEAN DEFAULT 0;"))
+
+                # 2b. PaymentReceipt invoice & breakdown migrations
+                pr_res = conn.execute(text("PRAGMA table_info(payment_receipts);")).fetchall()
+                pr_cols = [r[1] for r in pr_res]
+                if "invoice_number" not in pr_cols:
+                    conn.execute(text("ALTER TABLE payment_receipts ADD COLUMN invoice_number VARCHAR(60);"))
+                if "unit_price" not in pr_cols:
+                    conn.execute(text("ALTER TABLE payment_receipts ADD COLUMN unit_price FLOAT;"))
+                if "quantity" not in pr_cols:
+                    conn.execute(text("ALTER TABLE payment_receipts ADD COLUMN quantity INTEGER DEFAULT 1;"))
+                if "subtotal" not in pr_cols:
+                    conn.execute(text("ALTER TABLE payment_receipts ADD COLUMN subtotal FLOAT;"))
+                if "tax_rate" not in pr_cols:
+                    conn.execute(text("ALTER TABLE payment_receipts ADD COLUMN tax_rate FLOAT DEFAULT 12.0;"))
+                if "tax_amount" not in pr_cols:
+                    conn.execute(text("ALTER TABLE payment_receipts ADD COLUMN tax_amount FLOAT DEFAULT 0.0;"))
+                if "discount_amount" not in pr_cols:
+                    conn.execute(text("ALTER TABLE payment_receipts ADD COLUMN discount_amount FLOAT DEFAULT 0.0;"))
 
                 # 3. Shops migrations
                 s_res = conn.execute(text("PRAGMA table_info(shops);")).fetchall()
@@ -405,18 +429,149 @@ def seed_optical_lens_catalogue(db):
         db.rollback()
         print(f"Notice during lens catalog seeding: {e}")
 
+def seed_demo_sample_inventory(db):
+    """Ensure realistic clearly-marked demonstration sample inventory (32 frames across 8 categories) exists without overwriting user records."""
+    try:
+        # Backfill cost_price & category on existing products when missing
+        null_cost_prods = db.query(Product).filter((Product.cost_price == None) | (Product.category == None)).all()
+        for pr in null_cost_prods:
+            if pr.cost_price is None:
+                pr.cost_price = round(float(pr.price or 0) * 0.58, 2)
+            if not pr.category:
+                pr.category = pr.gender_category or "Unisex"
+        if null_cost_prods:
+            db.commit()
+
+        existing_demo_count = db.query(Product).filter(Product.is_sample_demo == True).count()
+        if existing_demo_count >= 30:
+            return
+
+        kaggle_dir = os.path.join(os.path.dirname(__file__), "..", "..", "..", "frontend", "public", "frames", "kaggle")
+        real_imgs = sorted([f"/frames/kaggle/{f}" for f in os.listdir(kaggle_dir) if f.endswith(".png")]) if os.path.exists(kaggle_dir) else []
+        def img_at(idx):
+            return real_imgs[idx % len(real_imgs)] if real_imgs else "/frames/kaggle/0_mt6960_0.png"
+
+        # Determine shops to populate (primary shop #1 + VisionCraft demo shop + LuxeOptics Shop #2)
+        shops = db.query(Shop).order_by(Shop.id.asc()).all()
+        if not shops:
+            return
+        rajesh_shop = next((s for s in shops if "rajesh@visioncraft.com" in (s.email or "").lower()), shops[0])
+        luxe_shop = next((s for s in shops if "luxe" in (s.shop_name or "").lower()), shops[min(1, len(shops)-1)])
+
+        # 32 realistic sample demonstration products across all 8 required categories
+        demo_catalog = [
+            # Men (4)
+            ("DEMO-MEN-01", "Titan Executive Square", "Titan Eyeplus", "Men", "Men", "Square", "Titanium", "Matte Black", "Full Rim", "54-18-142", 1450.0, 2699.0, 14),
+            ("DEMO-MEN-02", "Vanguard Metal Navigator", "Fastrack", "Men", "Men", "Aviator", "Metal", "Gunmetal", "Full Rim", "56-17-145", 1100.0, 1999.0, 18),
+            ("DEMO-MEN-03", "Oxford Classic Browline", "Vincent Chase", "Men", "Men", "Browline", "Mixed", "Tortoise Gold", "Semi-Rimless", "52-19-142", 1250.0, 2299.0, 11),
+            ("DEMO-MEN-04", "Urban Rimless Rectangle", "John Jacobs", "Men", "Men", "Rectangle", "Titanium", "Silver", "Rimless", "53-18-140", 1750.0, 3199.0, 9),
+            # Women (4)
+            ("DEMO-WMN-01", "Bella Rose Cat-Eye", "Vogue Eyewear", "Women", "Women", "Cat-Eye", "Acetate", "Rose Gold", "Full Rim", "52-17-140", 1600.0, 2899.0, 15),
+            ("DEMO-WMN-02", "Florence Oval Tortoise", "Prada", "Women", "Women", "Oval", "Acetate", "Havana", "Full Rim", "51-18-140", 2100.0, 3799.0, 10),
+            ("DEMO-WMN-03", "Luna Champagne Round", "Elle", "Women", "Women", "Round", "Metal", "Champagne Gold", "Full Rim", "50-19-138", 1300.0, 2399.0, 16),
+            ("DEMO-WMN-04", "Aura Geometric Crystal", "John Jacobs", "Women", "Women", "Geometric", "TR90", "Crystal Clear", "Full Rim", "52-18-140", 1180.0, 2149.0, 12),
+            # Kids (4)
+            ("DEMO-KID-01", "Junior Flexi Round", "Lenskart Jr", "Kids", "Kids", "Round", "TR90", "Cobalt Blue", "Full Rim", "44-16-125", 650.0, 1199.0, 22),
+            ("DEMO-KID-02", "PlaySafe Bendable Square", "Disney Optical", "Kids", "Kids", "Square", "TR90", "Coral Pink", "Full Rim", "45-15-128", 700.0, 1299.0, 19),
+            ("DEMO-KID-03", "Junior Explorer Rectangle", "Fastrack Jr", "Kids", "Kids", "Rectangle", "Acetate", "Mint Green", "Full Rim", "46-16-130", 680.0, 1249.0, 17),
+            ("DEMO-KID-04", "Little Starlight Oval", "Titan Jr", "Kids", "Kids", "Oval", "TR90", "Midnight Navy", "Full Rim", "44-15-126", 720.0, 1349.0, 14),
+            # Unisex (4)
+            ("DEMO-UNI-01", "Minimalist Kyoto Round", "Ray-Ban", "Unisex", "Unisex", "Round", "Acetate", "Black", "Full Rim", "49-20-142", 1500.0, 2799.0, 20),
+            ("DEMO-UNI-02", "Nordic Slate Rectangle", "Carrera", "Unisex", "Unisex", "Rectangle", "TR90", "Slate Grey", "Full Rim", "53-18-142", 1050.0, 1899.0, 24),
+            ("DEMO-UNI-03", "Studio Tortoise Square", "Oakley", "Unisex", "Unisex", "Square", "Acetate", "Tortoise", "Full Rim", "52-18-145", 1400.0, 2599.0, 13),
+            ("DEMO-UNI-04", "Aero Wire Geometric", "Fastrack", "Unisex", "Unisex", "Geometric", "Metal", "Matte Gold", "Full Rim", "51-19-140", 980.0, 1799.0, 16),
+            # Sunglasses (4)
+            ("DEMO-SUN-01", "Riviera Polarized Aviator", "Ray-Ban", "Sunglasses", "Unisex", "Aviator", "Metal", "Gold Green", "Full Rim", "58-14-140", 2200.0, 3999.0, 12),
+            ("DEMO-SUN-02", "Coastal Wayfarer Polar", "Oakley", "Sunglasses", "Men", "Square", "Acetate", "Matte Black", "Full Rim", "55-18-142", 1950.0, 3499.0, 14),
+            ("DEMO-SUN-03", "Solstice Oversized Cat-Eye", "Vogue Eyewear", "Sunglasses", "Women", "Cat-Eye", "Acetate", "Amber Brown", "Full Rim", "56-17-140", 1850.0, 3299.0, 10),
+            ("DEMO-SUN-04", "Highway Drive Rimless Sun", "Polaroid", "Sunglasses", "Unisex", "Rectangle", "Metal", "Gunmetal", "Semi-Rimless", "57-16-142", 1600.0, 2899.0, 11),
+            # Computer Glasses (4)
+            ("DEMO-CMP-01", "ScreenShield Blue-Cut Pro", "Vincent Chase", "Computer Glasses", "Unisex", "Rectangle", "TR90", "Navy Blue", "Full Rim", "52-18-140", 850.0, 1599.0, 25),
+            ("DEMO-CMP-02", "DevFocus Zero-Fatigue Round", "Lenskart Blu", "Computer Glasses", "Unisex", "Round", "TR90", "Matte Black", "Full Rim", "50-19-140", 820.0, 1499.0, 28),
+            ("DEMO-CMP-03", "PixelGuard Cat-Eye Blu", "EyeReach Care", "Computer Glasses", "Women", "Cat-Eye", "Acetate", "Crystal Rose", "Full Rim", "51-17-140", 900.0, 1699.0, 18),
+            ("DEMO-CMP-04", "WorkStation Semi-Rim Blu", "Titan Eyeplus", "Computer Glasses", "Men", "Rectangle", "Metal", "Charcoal", "Semi-Rimless", "54-18-142", 1100.0, 1999.0, 15),
+            # Reading Glasses (4)
+            ("DEMO-RDG-01", "Scholar Classic Half-Rim", "Foster Grant", "Reading Glasses", "Unisex", "Rectangle", "Metal", "Bronze", "Semi-Rimless", "51-18-138", 680.0, 1299.0, 20),
+            ("DEMO-RDG-02", "Library Featherweight Round", "EyeReach Care", "Reading Glasses", "Unisex", "Round", "Acetate", "Tortoise", "Full Rim", "48-19-138", 720.0, 1399.0, 17),
+            ("DEMO-RDG-03", "Compact Pocket Reader", "Titan Eyeplus", "Reading Glasses", "Men", "Rectangle", "Titanium", "Gunmetal", "Full Rim", "50-18-140", 950.0, 1749.0, 14),
+            ("DEMO-RDG-04", "Grace Pearl Reading Frame", "Vogue Eyewear", "Reading Glasses", "Women", "Oval", "Acetate", "Wine Red", "Full Rim", "50-17-138", 880.0, 1649.0, 16),
+            # Premium Frames (4)
+            ("DEMO-PRM-01", "Sovereign Pure Titanium", "Tom Ford", "Premium Frames", "Men", "Square", "Titanium", "Brushed Gold", "Full Rim", "54-18-145", 3800.0, 6499.0, 7),
+            ("DEMO-PRM-02", "Milano Handcrafted Acetate", "Prada", "Premium Frames", "Women", "Cat-Eye", "Acetate", "Emerald Black", "Full Rim", "53-17-142", 3500.0, 5999.0, 8),
+            ("DEMO-PRM-03", "Geneva Rimless Luxury", "Silhouette", "Premium Frames", "Unisex", "Geometric", "Titanium", "Platinum Silver", "Rimless", "52-19-142", 4200.0, 7299.0, 6),
+            ("DEMO-PRM-04", "Atelier Heritage Browline", "Montblanc", "Premium Frames", "Men", "Browline", "Mixed", "Obsidian Gold", "Semi-Rimless", "53-18-145", 4100.0, 6999.0, 5),
+        ]
+
+        existing_keys = set(
+            (r[0], r[1]) for r in db.query(Product.shop_id, Product.product_id).all()
+        )
+        added = 0
+        for idx, item in enumerate(demo_catalog):
+            code, name, brand, category, gender, shape, mat, color, ftype, size, cost_p, sell_p, qty = item
+            # Distribute across demo shops (Shop #1, rajesh demo shop, LuxeOptics Shop #2) so every demo store has populated inventory
+            target_shops = [shops[0]]
+            if rajesh_shop.id != shops[0].id:
+                target_shops.append(rajesh_shop)
+            elif luxe_shop.id != shops[0].id and idx % 3 == 0:
+                target_shops.append(luxe_shop)
+
+            for s_obj in target_shops:
+                if (s_obj.id, code) in existing_keys:
+                    continue
+                img = img_at(idx)
+                dims = [float(x) for x in size.split("-")] if "-" in size else [50.0, 18.0, 140.0]
+                prod = Product(
+                    product_id=code,
+                    shop_id=s_obj.id,
+                    brand=brand,
+                    name=name,
+                    category=category,
+                    shape=shape,
+                    material=mat,
+                    color=color,
+                    frame_type=ftype,
+                    size=size,
+                    lens_width_mm=dims[0],
+                    bridge_width_mm=dims[1],
+                    temple_length_mm=dims[2],
+                    frame_width_mm=round(2 * dims[0] + dims[1], 1),
+                    lens_height_mm=round(dims[0] * 0.78, 1),
+                    cost_price=cost_p,
+                    price=sell_p,
+                    stock_quantity=qty,
+                    gender_category=gender,
+                    description=f"[Sample Demo] {brand} {name} ({category}) — crafted with {mat} in {color} finish.",
+                    front_image=img,
+                    side_image=img,
+                    angled_image=img,
+                    is_active=True,
+                    is_sample_demo=True,
+                    view_count=20 + ((idx * 11) % 60),
+                    selection_count=3 + (idx % 12)
+                )
+                db.add(prod)
+                existing_keys.add((s_obj.id, code))
+                added += 1
+        if added > 0:
+            db.commit()
+            print(f"Seeded {added} clearly-marked sample demonstration frame products across {len(demo_catalog)} models.")
+    except Exception as e:
+        db.rollback()
+        print(f"Notice during sample demo inventory seeding: {e}")
+
+
 def init_and_seed_db():
     ensure_schema_migrations()
     db = SessionLocal()
 
     try:
-        # Seed customer preferences if products and customers exist
-        seed_customer_frame_preferences(db)
-        seed_optical_lens_catalogue(db)
-
         # Check if shop already exists
         existing_shop = db.query(Shop).first()
         if existing_shop:
+            # Ensure demo shop rajesh@visioncraft.com has standard password if unmodified demo
+            seed_demo_sample_inventory(db)
+            seed_customer_frame_preferences(db)
+            seed_optical_lens_catalogue(db)
             return
 
         print("Seeding initial Optical Shops and Products for EyeReach...")
@@ -700,6 +855,9 @@ def init_and_seed_db():
 
         db.add_all([ord1, ord2, ord3])
         db.commit()
+        seed_demo_sample_inventory(db)
+        seed_customer_frame_preferences(db)
+        seed_optical_lens_catalogue(db)
         print("Database initialized and successfully seeded!")
 
     except Exception as e:

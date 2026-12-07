@@ -141,6 +141,8 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     bridge_width_mm: 18,
     temple_length_mm: 140,
     price: 1800,
+    cost_price: 1050,
+    category: 'Unisex',
     stock_quantity: 10,
     gender_category: 'Unisex',
     description: '',
@@ -150,11 +152,14 @@ export default function ShopDashboard({ shopUser, onLogout }) {
   });
   const [aiDescLoading, setAiDescLoading] = useState(false);
   const [singleSubmitMsg, setSingleSubmitMsg] = useState(null);
+  const [analyticsData, setAnalyticsData] = useState(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
 
   // Bulk Upload State
   const [bulkFile, setBulkFile] = useState(null);
   const [bulkUploading, setBulkUploading] = useState(false);
   const [bulkReport, setBulkReport] = useState(null);
+  const [bulkPreview, setBulkPreview] = useState(null);
 
   // AI Generator State
   const [aiPrompt, setAiPrompt] = useState('Generate a classic rectangular spectacle frame in deep matte black, full rim, crafted from premium Italian acetate with modern minimalist appeal.');
@@ -267,7 +272,8 @@ export default function ShopDashboard({ shopUser, onLogout }) {
         params: {
           search: searchQuery || undefined,
           shape: shapeFilter !== 'All' ? shapeFilter : undefined,
-          gender: genderFilter !== 'All' ? genderFilter : undefined
+          gender: genderFilter !== 'All' ? genderFilter : undefined,
+          include_inactive: true
         }
       });
       setProducts(res.data.products || []);
@@ -595,6 +601,29 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     }
   };
 
+  const fetchAnalytics = async () => {
+    setLoadingAnalytics(true);
+    try {
+      const res = await axios.get('/api/shop/analytics', { headers: getAuthHeaders() });
+      setAnalyticsData(res.data);
+    } catch (err) {
+      console.error('Error fetching store analytics:', err);
+    } finally {
+      setLoadingAnalytics(false);
+    }
+  };
+
+  const handleToggleProductStatus = async (p) => {
+    try {
+      const nextActive = !p.is_active;
+      await axios.patch(`/api/shop/products/${p.id}/status`, { is_active: nextActive }, { headers: getAuthHeaders() });
+      fetchProducts();
+      fetchStats();
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to update product availability.');
+    }
+  };
+
   const fetchHomeTrials = async () => {
     setLoadingHomeTrials(true);
     try {
@@ -636,6 +665,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
       fetchVisionTests();
       fetchProfile();
       fetchShopReceipts();
+      fetchAnalytics();
     }
   }, [isOptometrist, shopUser?.id]);
 
@@ -650,6 +680,10 @@ export default function ShopDashboard({ shopUser, onLogout }) {
       fetchProducts();
     } else if (activeTab === 'dashboard') {
       fetchStats();
+      fetchAnalytics();
+    } else if (activeTab === 'analytics') {
+      fetchStats();
+      fetchAnalytics();
     } else if (activeTab === 'orders') {
       fetchOrders();
     } else if (activeTab === 'home_trials') {
@@ -715,6 +749,8 @@ export default function ShopDashboard({ shopUser, onLogout }) {
         bridge_width_mm: 18,
         temple_length_mm: 140,
         price: 1800,
+        cost_price: 1050,
+        category: 'Unisex',
         stock_quantity: 10,
         gender_category: 'Unisex',
         description: '',
@@ -770,6 +806,24 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     }
   };
 
+  // Preview CSV/Excel before committing
+  const handleBulkPreview = async () => {
+    if (!bulkFile) return;
+    setBulkUploading(true);
+    setBulkPreview(null);
+    setBulkReport(null);
+    const formData = new FormData();
+    formData.append('file', bulkFile);
+    try {
+      const res = await axios.post('/api/shop/products/bulk-upload?dry_run=true', formData, { headers: getAuthHeaders() });
+      setBulkPreview(res.data);
+    } catch (err) {
+      setBulkPreview({ status: 'error', message: err.response?.data?.detail || 'CSV preview validation failed.', errors: [] });
+    } finally {
+      setBulkUploading(false);
+    }
+  };
+
   // Handle Bulk Upload
   const handleBulkUpload = async (e) => {
     e.preventDefault();
@@ -784,11 +838,13 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     try {
       const res = await axios.post('/api/shop/products/bulk-upload', formData, { headers: getAuthHeaders() });
       setBulkReport(res.data);
+      setBulkPreview(null);
       fetchProducts();
       fetchStats();
     } catch (err) {
       setBulkReport({
         status: 'error',
+        imported_count: 0,
         message: err.response?.data?.detail || 'Upload failed.'
       });
     } finally {
@@ -1550,12 +1606,12 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 </div>
 
                 <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                  <div style={{ fontSize: '0.80rem', fontWeight: 600, color: '#64748b' }}>Home Visits &amp; Trials</div>
+                  <div style={{ fontSize: '0.80rem', fontWeight: 600, color: '#64748b' }}>Home Visits &amp; Frame Trials</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#2563eb', margin: '4px 0' }}>
-                    {stats?.active_appointments_count ?? homeAppointments.length}
+                    {stats?.home_visits_count ?? stats?.active_appointments_count ?? homeAppointments.length}
                   </div>
                   <div style={{ fontSize: '0.74rem', color: '#1e3a8a', fontWeight: 600 }}>
-                    Home Test Revenue: ₹{(stats?.sales_overview?.home_test_revenue || 0).toLocaleString()}
+                    Frame Trials: {stats?.frame_trials_count ?? homeTrials.length} ({stats?.completed_trials_count ?? 0} done) • Test Rev: ₹{(stats?.sales_overview?.home_test_revenue || 0).toLocaleString()}
                   </div>
                 </div>
               </div>
@@ -2512,8 +2568,16 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               onError={(e) => { e.target.src = '/frames/kaggle/0_mt6960_0.png'; }}
                             />
                             <div>
-                              <div style={{ fontWeight: 700, color: '#0f172a' }}>{p.name}</div>
-                              <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{p.brand} • {p.color}</div>
+                              <div style={{ fontWeight: 700, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span>{p.name}</span>
+                                {p.is_sample_demo && (
+                                  <span style={{ fontSize: '0.65rem', padding: '1px 6px', borderRadius: '4px', background: '#eff6ff', color: '#1e40af', border: '1px solid #bfdbfe', fontWeight: 800 }}>DEMO</span>
+                                )}
+                                {p.is_active === false && (
+                                  <span style={{ fontSize: '0.65rem', padding: '1px 6px', borderRadius: '4px', background: '#f1f5f9', color: '#64748b', border: '1px solid #cbd5e1', fontWeight: 800 }}>DISABLED</span>
+                                )}
+                              </div>
+                              <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{p.brand} • {p.color} • {p.category || p.gender_category}</div>
                             </div>
                           </td>
                           <td style={{ padding: '0.85rem 1rem', fontWeight: 700, color: '#0284c7' }}>{p.product_id}</td>
@@ -2522,7 +2586,10 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                           <td style={{ padding: '0.85rem 1rem', color: '#475569' }}>
                             {p.size || `${p.lens_width_mm || 50}-${p.bridge_width_mm || 18}-${p.temple_length_mm || 140}`}
                           </td>
-                          <td style={{ padding: '0.85rem 1rem', fontWeight: 800, color: '#0f172a' }}>₹{p.price}</td>
+                          <td style={{ padding: '0.85rem 1rem' }}>
+                            <div style={{ fontWeight: 800, color: '#0f172a' }}>₹{p.price}</div>
+                            <div style={{ fontSize: '0.70rem', color: '#64748b' }}>Cost: ₹{p.cost_price ?? Math.round((p.price || 0) * 0.58)}</div>
+                          </td>
                           <td style={{ padding: '0.85rem 1rem' }}>
                             <span style={{
                               padding: '2px 8px',
@@ -2536,6 +2603,23 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                             </span>
                           </td>
                           <td style={{ padding: '0.85rem 1rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <button
+                              onClick={() => handleToggleProductStatus(p)}
+                              style={{
+                                background: p.is_active === false ? '#dcfce7' : '#f1f5f9',
+                                border: '1px solid #cbd5e1',
+                                borderRadius: '6px',
+                                padding: '0.4rem 0.6rem',
+                                color: p.is_active === false ? '#15803d' : '#475569',
+                                cursor: 'pointer',
+                                marginRight: '6px',
+                                fontSize: '0.74rem',
+                                fontWeight: 700
+                              }}
+                              title={p.is_active === false ? 'Enable product' : 'Disable unavailable product'}
+                            >
+                              {p.is_active === false ? 'Enable' : 'Disable'}
+                            </button>
                             <button
                               onClick={() => handleOpenEditModal(p)}
                               style={{
@@ -2743,14 +2827,42 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       />
                     </div>
                     <div>
-                      <label style={{ display: 'block', fontSize: '0.75rem', color: '#64748b' }}>Price (₹) *</label>
+                      <label style={{ display: 'block', fontSize: '0.75rem', color: '#64748b' }}>Selling Price (₹) *</label>
                       <input
                         type="number"
                         required
+                        min="0"
                         value={singleForm.price}
                         onChange={(e) => setSingleForm({ ...singleForm, price: parseFloat(e.target.value) || 0 })}
                         style={{ width: '100%', padding: '0.45rem', borderRadius: '4px', border: '1px solid #cbd5e1' }}
                       />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.75rem', color: '#64748b' }}>Cost Price (₹)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={singleForm.cost_price}
+                        onChange={(e) => setSingleForm({ ...singleForm, cost_price: parseFloat(e.target.value) || 0 })}
+                        style={{ width: '100%', padding: '0.45rem', borderRadius: '4px', border: '1px solid #cbd5e1' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.75rem', color: '#64748b' }}>Category</label>
+                      <select
+                        value={singleForm.category || 'Unisex'}
+                        onChange={(e) => setSingleForm({ ...singleForm, category: e.target.value })}
+                        style={{ width: '100%', padding: '0.45rem', borderRadius: '4px', border: '1px solid #cbd5e1' }}
+                      >
+                        <option value="Unisex">Unisex</option>
+                        <option value="Men">Men</option>
+                        <option value="Women">Women</option>
+                        <option value="Kids">Kids</option>
+                        <option value="Sunglasses">Sunglasses</option>
+                        <option value="Computer Glasses">Computer Glasses</option>
+                        <option value="Reading Glasses">Reading Glasses</option>
+                        <option value="Premium Frames">Premium Frames</option>
+                      </select>
                     </div>
                     <div>
                       <label style={{ display: 'block', fontSize: '0.75rem', color: '#64748b' }}>Stock Qty</label>
@@ -3015,23 +3127,83 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   />
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={!bulkFile || bulkUploading}
-                  style={{
-                    padding: '0.85rem 1.75rem',
-                    background: bulkFile ? '#0f2a56' : '#94a3b8',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '8px',
-                    fontWeight: 800,
-                    fontSize: '0.95rem',
-                    cursor: bulkFile ? 'pointer' : 'not-allowed'
-                  }}
-                >
-                  {bulkUploading ? 'Validating and Importing...' : 'Upload & Process Inventory'}
-                </button>
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={handleBulkPreview}
+                    disabled={!bulkFile || bulkUploading}
+                    style={{
+                      padding: '0.85rem 1.4rem',
+                      background: bulkFile ? '#eff6ff' : '#f1f5f9',
+                      color: bulkFile ? '#1e3a8a' : '#94a3b8',
+                      border: `1px solid ${bulkFile ? '#bfdbfe' : '#cbd5e1'}`,
+                      borderRadius: '8px',
+                      fontWeight: 800,
+                      fontSize: '0.92rem',
+                      cursor: bulkFile ? 'pointer' : 'not-allowed'
+                    }}
+                  >
+                    Validate &amp; Preview CSV
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!bulkFile || bulkUploading}
+                    style={{
+                      padding: '0.85rem 1.75rem',
+                      background: bulkFile ? '#0f2a56' : '#94a3b8',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: '8px',
+                      fontWeight: 800,
+                      fontSize: '0.95rem',
+                      cursor: bulkFile ? 'pointer' : 'not-allowed'
+                    }}
+                  >
+                    {bulkUploading ? 'Validating and Importing...' : 'Upload & Process Inventory'}
+                  </button>
+                </div>
               </form>
+
+              {bulkPreview && (
+                <div style={{ marginTop: '1.25rem', padding: '1rem', borderRadius: '10px', background: '#eff6ff', border: '1px solid #bfdbfe' }}>
+                  <div style={{ fontWeight: 800, color: '#0f2a56', marginBottom: '6px' }}>{bulkPreview.message}</div>
+                  {bulkPreview.preview_rows && bulkPreview.preview_rows.length > 0 && (
+                    <div style={{ overflowX: 'auto', marginTop: '8px', background: '#fff', borderRadius: '8px', border: '1px solid #dbeafe' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
+                        <thead>
+                          <tr style={{ background: '#f8fafc', textAlign: 'left', color: '#475569' }}>
+                            <th style={{ padding: '6px 10px' }}>Model ID</th>
+                            <th style={{ padding: '6px 10px' }}>Product Name</th>
+                            <th style={{ padding: '6px 10px' }}>Brand</th>
+                            <th style={{ padding: '6px 10px' }}>Category</th>
+                            <th style={{ padding: '6px 10px' }}>Price</th>
+                            <th style={{ padding: '6px 10px' }}>Stock</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {bulkPreview.preview_rows.slice(0, 10).map((pr, idx) => (
+                            <tr key={idx} style={{ borderTop: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '6px 10px', fontWeight: 700, color: '#0284c7' }}>{pr.product_id}</td>
+                              <td style={{ padding: '6px 10px', fontWeight: 700 }}>{pr.name}</td>
+                              <td style={{ padding: '6px 10px' }}>{pr.brand}</td>
+                              <td style={{ padding: '6px 10px' }}>{pr.category}</td>
+                              <td style={{ padding: '6px 10px' }}>₹{pr.price}</td>
+                              <td style={{ padding: '6px 10px' }}>{pr.stock_quantity}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {bulkPreview.errors && bulkPreview.errors.length > 0 && (
+                    <ul style={{ margin: '8px 0 0 18px', color: '#b91c1c', fontSize: '0.78rem' }}>
+                      {bulkPreview.errors.map((er, idx) => (
+                        <li key={idx}>Row {er.row}: {er.error}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
 
               {/* Validation / Success Report */}
               {bulkReport && (
@@ -3667,7 +3839,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 <div>
                   <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <Glasses size={22} color="#0f2a56" />
-                    Home Frame Trial Visits (Service A)
+                    Home Frame Trial Visits (Service B)
                   </h2>
                   <p style={{ margin: '4px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
                     Customers select up to 10 optical frames to try at home. An optical shop representative delivers frames to the customer's residential address.
@@ -3870,7 +4042,35 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                           )}
                         </div>
 
-                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                          <select
+                            value={t.visit_status || 'Pending'}
+                            onChange={(e) => {
+                              const nextSt = e.target.value;
+                              if (nextSt === 'Rejected') setTrialRejectionModal(t);
+                              else handleUpdateHomeTrialStatus(t.id, nextSt);
+                            }}
+                            style={{
+                              padding: '0.4rem 0.65rem',
+                              borderRadius: '6px',
+                              border: '1px solid #cbd5e1',
+                              fontSize: '0.76rem',
+                              fontWeight: 700,
+                              color: '#0f2a56',
+                              background: '#f8fafc',
+                              cursor: 'pointer'
+                            }}
+                            title="Update Service B Home Trial status"
+                          >
+                            <option value="Pending">Pending</option>
+                            <option value="Accepted">Accepted</option>
+                            <option value="Scheduled">Scheduled</option>
+                            <option value="Dispatched">Dispatched</option>
+                            <option value="Trial In Progress">Trial In Progress</option>
+                            <option value="Completed">Completed</option>
+                            <option value="Rejected">Rejected</option>
+                            <option value="Cancelled">Cancelled</option>
+                          </select>
                           {(t.visit_status === 'Requested' || t.visit_status === 'Pending') && (
                             <>
                               <button
@@ -4827,6 +5027,10 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                       <div style={{ fontWeight: 900, color: '#0f172a', fontSize: '0.96rem' }}>
                                         ₹{(pay.amount || 0).toFixed(2)}
                                       </div>
+                                      <div style={{ fontSize: '0.72rem', color: '#475569', marginTop: '1px' }}>
+                                        {pay.invoice_number ? `Inv: ${pay.invoice_number} • ` : ''}
+                                        Subtotal: ₹{(pay.subtotal ?? ((pay.amount || 0) / 1.12)).toFixed(2)} + GST ({pay.tax_rate ?? 12}%): ₹{(pay.tax_amount ?? ((pay.amount || 0) - ((pay.amount || 0) / 1.12))).toFixed(2)}
+                                      </div>
                                       <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '1px' }}>
                                         {pay.payment_method || 'Cash on Delivery'}
                                       </div>
@@ -4945,56 +5149,166 @@ export default function ShopDashboard({ shopUser, onLogout }) {
 
           {/* TAB 8: STORE PERFORMANCE & RETAIL ANALYTICS (Requirement 2 - No TAM/SAM/SOM) */}
           {activeTab === 'analytics' && (
-            <div style={{ maxWidth: '860px', background: '#ffffff', padding: '2rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-              <div style={{ marginBottom: '1.5rem' }}>
-                <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a' }}>
-                  Optical Store Performance & Retail Analytics
-                </h2>
-                <p style={{ margin: '0.25rem 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
-                  Comprehensive overview of catalog performance, customer consultations, and home dispensing metrics.
-                </p>
-              </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+              <div style={{ background: '#ffffff', padding: '1.75rem', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '1.5rem' }}>
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a' }}>
+                      Optical Store Performance &amp; Real-Time Analytics
+                    </h2>
+                    <p style={{ margin: '0.25rem 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
+                      Live database analytics across revenue periods, best-selling frames, brands, categories, and order fulfillment.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={fetchAnalytics}
+                    disabled={loadingAnalytics}
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: '6px',
+                      padding: '0.45rem 0.9rem', background: '#eff6ff', border: '1px solid #bfdbfe',
+                      borderRadius: '8px', fontSize: '0.80rem', fontWeight: 700, color: '#0f2a56', cursor: 'pointer'
+                    }}
+                  >
+                    <RefreshCw size={13} />
+                    <span>{loadingAnalytics ? 'Refreshing...' : 'Refresh Analytics'}</span>
+                  </button>
+                </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
-                <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '1.25rem' }}>
-                  <div style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 700 }}>Total Store Inventory</div>
-                  <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#0f2a56', margin: '4px 0' }}>{stats?.total_products || 0} Models</div>
-                  <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                    {stats?.total_frames || 0} units in stock • Stock Turnover: {stats?.sales_overview?.stock_turnover_pct ?? 0}%
+                {/* Primary Time-Period & Order KPIs */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+                  <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '1.1rem' }}>
+                    <div style={{ fontSize: '0.74rem', color: '#1e3a8a', fontWeight: 700, textTransform: 'uppercase' }}>Total Store Sales</div>
+                    <div style={{ fontSize: '1.65rem', fontWeight: 900, color: '#0f2a56', margin: '4px 0' }}>
+                      ₹{(analyticsData?.total_sales ?? stats?.sales_overview?.total_revenue ?? 0).toLocaleString()}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#1d4ed8' }}>
+                      Collected: ₹{(stats?.sales_overview?.collected_revenue || 0).toLocaleString()} • Pending: ₹{(stats?.sales_overview?.pending_revenue || 0).toLocaleString()}
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '1.1rem' }}>
+                    <div style={{ fontSize: '0.74rem', color: '#475569', fontWeight: 700, textTransform: 'uppercase' }}>Monthly / Weekly / Daily</div>
+                    <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#0f2a56', margin: '4px 0' }}>
+                      ₹{(analyticsData?.monthly_revenue || 0).toLocaleString()} <span style={{ fontSize: '0.74rem', fontWeight: 600, color: '#64748b' }}>/ 30d</span>
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#475569' }}>
+                      Weekly (7d): ₹{(analyticsData?.weekly_revenue || 0).toLocaleString()} • Today: ₹{(analyticsData?.daily_revenue || 0).toLocaleString()}
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '10px', padding: '1.1rem' }}>
+                    <div style={{ fontSize: '0.74rem', color: '#065f46', fontWeight: 700, textTransform: 'uppercase' }}>Estimated Store Profit</div>
+                    <div style={{ fontSize: '1.65rem', fontWeight: 900, color: '#047857', margin: '4px 0' }}>
+                      ₹{(analyticsData?.estimated_profit ?? stats?.sales_overview?.estimated_profit ?? 0).toLocaleString()}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#047857' }}>
+                      Margin: {stats?.sales_overview?.profit_margin_pct ?? 0}% (Cost-adjusted)
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '1.1rem' }}>
+                    <div style={{ fontSize: '0.74rem', color: '#475569', fontWeight: 700, textTransform: 'uppercase' }}>Orders Breakdown</div>
+                    <div style={{ fontSize: '1.65rem', fontWeight: 900, color: '#2563eb', margin: '4px 0' }}>
+                      {analyticsData?.total_orders ?? stats?.total_orders ?? 0} Orders
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                      Completed: {analyticsData?.completed_orders ?? 0} • Pending: {analyticsData?.pending_orders ?? 0} • Cancelled: {analyticsData?.cancelled_orders ?? 0}
+                    </div>
                   </div>
                 </div>
 
-                <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '1.25rem' }}>
-                  <div style={{ fontSize: '0.78rem', color: '#1e3a8a', fontWeight: 700 }}>Total Sales Revenue</div>
-                  <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#0f2a56', margin: '4px 0' }}>₹{(stats?.sales_overview?.total_revenue || 0).toLocaleString()}</div>
-                  <div style={{ fontSize: '0.72rem', color: '#1d4ed8' }}>
-                    Collected: ₹{(stats?.sales_overview?.collected_revenue || 0).toLocaleString()} • Pending COD: ₹{(stats?.sales_overview?.pending_revenue || 0).toLocaleString()}
+                {!analyticsData?.has_data && (stats?.total_orders || 0) === 0 ? (
+                  <div style={{ padding: '2.5rem', textAlign: 'center', background: '#f8fafc', borderRadius: '12px', border: '1px dashed #cbd5e1', color: '#64748b' }}>
+                    <BarChart3 size={34} color="#94a3b8" style={{ marginBottom: '8px' }} />
+                    <div style={{ fontWeight: 800, color: '#0f2a56', marginBottom: '4px' }}>No Sales Transactions Yet</div>
+                    <div style={{ fontSize: '0.84rem' }}>
+                      Once customers place frame orders or book services with your store, daily/monthly revenue charts, top-selling frames, and brand analytics will populate automatically from the database.
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <>
+                    {/* Daily & Monthly Sales Trend SVG Bar Charts */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))', gap: '1.25rem', marginBottom: '1.5rem' }}>
+                      <div style={{ background: '#f8fafc', padding: '1.1rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ fontWeight: 800, fontSize: '0.9rem', color: '#0f2a56', marginBottom: '10px' }}>Daily Sales Trend (Last 7 Days)</div>
+                        {(() => {
+                          const series = analyticsData?.daily_sales_series || [];
+                          const maxVal = Math.max(1, ...series.map(s => s.revenue || 0));
+                          return (
+                            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px', height: '130px', paddingTop: '12px' }}>
+                              {series.map((d, i) => {
+                                const h = Math.max(4, Math.round(((d.revenue || 0) / maxVal) * 95));
+                                return (
+                                  <div key={i} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
+                                    <div style={{ fontSize: '0.64rem', color: '#475569', fontWeight: 700 }}>{d.revenue > 0 ? `₹${Math.round(d.revenue)}` : ''}</div>
+                                    <div style={{ width: '100%', maxWidth: '28px', height: `${h}px`, background: d.revenue > 0 ? '#2563eb' : '#cbd5e1', borderRadius: '4px 4px 0 0' }} title={`${d.label}: ₹${d.revenue} (${d.orders} orders)`} />
+                                    <div style={{ fontSize: '0.66rem', color: '#64748b' }}>{d.label}</div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+                      </div>
 
-                <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '10px', padding: '1.25rem' }}>
-                  <div style={{ fontSize: '0.78rem', color: '#065f46', fontWeight: 700 }}>Estimated Store Profit</div>
-                  <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#047857', margin: '4px 0' }}>₹{(stats?.sales_overview?.estimated_profit || 0).toLocaleString()}</div>
-                  <div style={{ fontSize: '0.72rem', color: '#047857' }}>
-                    Margin: {stats?.sales_overview?.profit_margin_pct ?? 0}% • Realized Profit: ₹{(stats?.sales_overview?.realized_profit || 0).toLocaleString()}
-                  </div>
-                </div>
+                      <div style={{ background: '#f8fafc', padding: '1.1rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ fontWeight: 800, fontSize: '0.9rem', color: '#0f2a56', marginBottom: '10px' }}>Monthly Revenue Trend (6 Months)</div>
+                        {(() => {
+                          const series = analyticsData?.monthly_sales_series || [];
+                          const maxVal = Math.max(1, ...series.map(s => s.revenue || 0));
+                          return (
+                            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px', height: '130px', paddingTop: '12px' }}>
+                              {series.map((m, i) => {
+                                const h = Math.max(4, Math.round(((m.revenue || 0) / maxVal) * 95));
+                                return (
+                                  <div key={i} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
+                                    <div style={{ fontSize: '0.64rem', color: '#0f2a56', fontWeight: 700 }}>{m.revenue > 0 ? `₹${Math.round(m.revenue)}` : ''}</div>
+                                    <div style={{ width: '100%', maxWidth: '32px', height: `${h}px`, background: m.revenue > 0 ? '#0f2a56' : '#cbd5e1', borderRadius: '4px 4px 0 0' }} title={`${m.label}: ₹${m.revenue} (${m.orders} orders)`} />
+                                    <div style={{ fontSize: '0.64rem', color: '#64748b' }}>{m.label.split(' ')[0]}</div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    </div>
 
-                <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '1.25rem' }}>
-                  <div style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 700 }}>Sales Rate &amp; Appointments</div>
-                  <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#2563eb', margin: '4px 0' }}>{stats?.sales_overview?.sales_rate_pct ?? 0}%</div>
-                  <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                    {stats?.sales_overview?.units_sold || 0} units sold ({stats?.total_orders || 0} orders) • {stats?.active_appointments_count ?? homeAppointments.length} home appointments
-                  </div>
-                </div>
-              </div>
+                    {/* Best-Selling Frames, Popular Brands & Category Performance */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: '1.25rem' }}>
+                      <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ fontWeight: 800, fontSize: '0.88rem', color: '#0f2a56', marginBottom: '8px' }}>Best-Selling Frames</div>
+                        {(analyticsData?.best_selling_frames || []).map((f, idx) => (
+                          <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid #e2e8f0', fontSize: '0.80rem' }}>
+                            <span><strong>{f.name}</strong> <span style={{ color: '#64748b' }}>({f.brand})</span></span>
+                            <span style={{ fontWeight: 800, color: '#0f2a56' }}>{f.units} sold • ₹{f.revenue.toLocaleString()}</span>
+                          </div>
+                        ))}
+                      </div>
 
-              <div style={{ background: '#f8fafc', padding: '1.25rem', borderRadius: '10px', border: '1px solid #e2e8f0', fontSize: '0.85rem', color: '#475569', lineHeight: 1.6 }}>
-                <strong>Store Operational Insights:</strong>
-                <br />
-                • <strong>Biometric Try-On Accuracy:</strong> EyeReach calibrated interpupillary distance (IPD) verification provides accurate frame fit prior to doorstep delivery, minimizing product returns.
-                <br />
-                • <strong>Doorstep Home Dispensing:</strong> Enabling customers to select up to 10 optical frames for home trial significantly improves prescription eyewear adoption and customer satisfaction.
+                      <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ fontWeight: 800, fontSize: '0.88rem', color: '#0f2a56', marginBottom: '8px' }}>Popular Brands</div>
+                        {(analyticsData?.popular_brands || []).map((b, idx) => (
+                          <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid #e2e8f0', fontSize: '0.80rem' }}>
+                            <span style={{ fontWeight: 700 }}>{b.brand}</span>
+                            <span style={{ fontWeight: 800, color: '#2563eb' }}>{b.units} units • ₹{b.revenue.toLocaleString()}</span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ fontWeight: 800, fontSize: '0.88rem', color: '#0f2a56', marginBottom: '8px' }}>Category Performance</div>
+                        {(analyticsData?.category_performance || []).map((c, idx) => (
+                          <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid #e2e8f0', fontSize: '0.80rem' }}>
+                            <span style={{ fontWeight: 700 }}>{c.category}</span>
+                            <span style={{ fontWeight: 800, color: '#047857' }}>{c.units} sold • ₹{c.revenue.toLocaleString()}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           )}

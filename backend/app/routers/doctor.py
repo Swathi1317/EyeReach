@@ -25,27 +25,34 @@ def create_doctor_token(data: dict) -> str:
 
 def get_current_doctor(authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Doctor:
     if not authorization:
-        # Fallback to first doctor for development resilience
-        doc = db.query(Doctor).filter(Doctor.is_active == True).first()
-        if doc:
-            return doc
-        raise HTTPException(status_code=401, detail="Doctor authentication required.")
+        raise HTTPException(status_code=401, detail="Doctor authentication required. Please log in with your Doctor account.")
     
     token = authorization.replace("Bearer ", "").strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Doctor authentication required: Missing Bearer token.")
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        doctor_id = payload.get("doctor_id")
+        doctor_id = payload.get("doctor_id") or payload.get("optometrist_id")
         if not doctor_id:
-            raise HTTPException(status_code=401, detail="Invalid token payload.")
+            raise HTTPException(status_code=401, detail="Invalid token payload: Missing doctor ID.")
         doc = db.query(Doctor).filter(Doctor.id == doctor_id, Doctor.is_active == True).first()
         if not doc:
             raise HTTPException(status_code=404, detail="Doctor account not found or deactivated.")
         return doc
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Doctor session has expired. Please log in again.")
     except jwt.PyJWTError:
-        doc = db.query(Doctor).filter(Doctor.is_active == True).first()
-        if doc:
-            return doc
-        raise HTTPException(status_code=401, detail="Invalid or expired session token.")
+        raise HTTPException(status_code=401, detail="Invalid or expired doctor session token. Please log in again.")
+
+class DoctorRegisterRequest(BaseModel):
+    name: str
+    email: str
+    password: str
+    mobile: Optional[str] = "9800000000"
+    specialization: Optional[str] = "Consultant Optometrist"
+    qualification: Optional[str] = "B.Optom"
+    registration_number: Optional[str] = None
+    shop_id: Optional[int] = None
 
 class DoctorLoginRequest(BaseModel):
     email: str
@@ -63,6 +70,72 @@ def unpack_frames(raw_json: Optional[str]) -> List[dict]:
         return data if isinstance(data, list) else []
     except Exception:
         return []
+
+@router.post("/register", status_code=201)
+def doctor_register(req: DoctorRegisterRequest, db: Session = Depends(get_db)):
+    """Register a new doctor/optometrist account with unique email validation and persistent storage."""
+    clean_name = (req.name or "").strip()
+    clean_email = (req.email or "").lower().strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Doctor name is required.")
+    if not clean_email or "@" not in clean_email:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    if not req.password or len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+
+    existing = db.query(Doctor).filter(Doctor.email == clean_email).first()
+    if existing:
+        raise HTTPException(
+            status_code=400,
+            detail="A Doctor/Optometrist account with this email is already registered. Please log in instead."
+        )
+
+    target_shop = None
+    if req.shop_id:
+        target_shop = db.query(Shop).filter(Shop.id == req.shop_id).first()
+    if not target_shop:
+        target_shop = db.query(Shop).order_by(Shop.id.asc()).first()
+
+    new_doc = Doctor(
+        name=clean_name,
+        email=clean_email,
+        mobile=(req.mobile or "9800000000").strip(),
+        specialization=(req.specialization or "Consultant Optometrist").strip(),
+        qualification=(req.qualification or "B.Optom").strip(),
+        registration_number=req.registration_number.strip() if req.registration_number else None,
+        password_hash=hash_password(req.password),
+        shop_id=target_shop.id if target_shop else None,
+        is_available=True,
+        is_active=True
+    )
+    db.add(new_doc)
+    db.commit()
+    db.refresh(new_doc)
+
+    token = create_doctor_token({
+        "doctor_id": new_doc.id,
+        "email": new_doc.email,
+        "role": "doctor"
+    })
+    shop_name = new_doc.shop.shop_name if new_doc.shop else "EyeReach Partner Store"
+
+    return {
+        "status": "success",
+        "message": f"Doctor account created successfully! Welcome, {new_doc.name}.",
+        "token": token,
+        "role": "doctor",
+        "doctor": {
+            "id": new_doc.id,
+            "name": new_doc.name,
+            "email": new_doc.email,
+            "mobile": new_doc.mobile,
+            "specialization": new_doc.specialization,
+            "qualification": new_doc.qualification,
+            "registration_number": new_doc.registration_number,
+            "shop_id": new_doc.shop_id,
+            "shop_name": shop_name
+        }
+    }
 
 @router.post("/login")
 def doctor_login(req: DoctorLoginRequest, db: Session = Depends(get_db)):

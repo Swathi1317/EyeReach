@@ -55,6 +55,29 @@ class ConfirmCashPaymentRequest(BaseModel):
     notes: Optional[str] = None
     collector_name: Optional[str] = None
 
+class GenerateInvoiceRequest(BaseModel):
+    discount_amount: Optional[float] = 0.0
+    tax_rate: Optional[float] = 12.0
+    notes: Optional[str] = None
+
+def compute_invoice_breakdown(total_amount: float, quantity: int = 1, tax_rate: float = 12.0, discount_amount: float = 0.0) -> dict:
+    qty = max(1, int(quantity or 1))
+    disc = max(0.0, float(discount_amount or 0.0))
+    net_total = round(max(0.0, float(total_amount or 0.0)), 2)
+    gross = round(net_total + disc, 2)
+    subtotal = round(gross / (1.0 + (float(tax_rate or 0.0) / 100.0)), 2) if tax_rate else gross
+    tax_amt = round(gross - subtotal, 2)
+    u_price = round(net_total / qty, 2)
+    return {
+        "unit_price": u_price,
+        "quantity": qty,
+        "subtotal": subtotal,
+        "tax_rate": float(tax_rate or 0.0),
+        "tax_amount": tax_amt,
+        "discount_amount": disc,
+        "amount": net_total
+    }
+
 class MarkPaymentFailedRequest(BaseModel):
     reason: Optional[str] = "Customer declined or payment transaction failed"
 
@@ -232,9 +255,12 @@ def get_or_create_payment_receipt_for_order(
             desc += " + Custom Prescription Optical Lenses"
 
         is_paid = (order.payment_status or "").upper() == "PAID"
+        inv_num = generate_unique_receipt_number(db, "INV")
+        inv_bd = compute_invoice_breakdown(float(order.total_amount or 0.0), int(order.quantity or 1))
 
         receipt = PaymentReceipt(
             receipt_number=rec_num,
+            invoice_number=inv_num,
             receipt_type="Order",
             order_id=order.id,
             order_number=order.order_number,
@@ -248,7 +274,13 @@ def get_or_create_payment_receipt_for_order(
             shop_email=shop.email if shop else None,
             shop_address=shop.shop_address if shop else "Optical Store",
             description=desc,
-            amount=float(order.total_amount or 0.0),
+            unit_price=float(order.unit_price or inv_bd["unit_price"]),
+            quantity=inv_bd["quantity"],
+            subtotal=inv_bd["subtotal"],
+            tax_rate=inv_bd["tax_rate"],
+            tax_amount=inv_bd["tax_amount"],
+            discount_amount=inv_bd["discount_amount"],
+            amount=inv_bd["amount"],
             currency="₹",
             payment_method=order.payment_method or "Cash on Delivery",
             transaction_id=order.transaction_id,
@@ -268,6 +300,15 @@ def get_or_create_payment_receipt_for_order(
             ).first()
     else:
         # Keep synced with order state
+        inv_bd = compute_invoice_breakdown(float(order.total_amount or 0.0), int(order.quantity or 1), receipt.tax_rate or 12.0, receipt.discount_amount or 0.0)
+        if not receipt.invoice_number:
+            receipt.invoice_number = generate_unique_receipt_number(db, "INV")
+        receipt.unit_price = float(order.unit_price or inv_bd["unit_price"])
+        receipt.quantity = inv_bd["quantity"]
+        if receipt.subtotal is None:
+            receipt.subtotal = inv_bd["subtotal"]
+            receipt.tax_rate = inv_bd["tax_rate"]
+            receipt.tax_amount = inv_bd["tax_amount"]
         receipt.amount = float(order.total_amount or 0.0)
         receipt.payment_status = order.payment_status or receipt.payment_status
         receipt.payment_method = order.payment_method or receipt.payment_method
@@ -313,12 +354,15 @@ def get_or_create_payment_receipt_for_appointment(
         desc = "Doorstep Home Vision Examination & Spectacle Frame Trial Consultation Fee"
 
     is_paid = (getattr(appt, 'payment_status', 'Pending') or '').upper() == 'PAID'
+    inv_bd = compute_invoice_breakdown(fee, 1)
 
     if not receipt:
         rec_num = generate_unique_receipt_number(db, "PR-APT")
+        inv_num = generate_unique_receipt_number(db, "INV")
 
         receipt = PaymentReceipt(
             receipt_number=rec_num,
+            invoice_number=inv_num,
             receipt_type="Appointment",
             appointment_id=appt.id,
             appointment_code=appt.appointment_id,
@@ -332,6 +376,12 @@ def get_or_create_payment_receipt_for_appointment(
             shop_email=shop.email if shop else None,
             shop_address=shop.shop_address if shop else "Optical Clinic",
             description=desc,
+            unit_price=fee,
+            quantity=1,
+            subtotal=inv_bd["subtotal"],
+            tax_rate=inv_bd["tax_rate"],
+            tax_amount=inv_bd["tax_amount"],
+            discount_amount=0.0,
             amount=fee,
             currency="₹",
             payment_method=getattr(appt, 'payment_method', 'Cash on Visit') or 'Cash on Visit',
@@ -351,6 +401,13 @@ def get_or_create_payment_receipt_for_appointment(
                 (PaymentReceipt.appointment_code == appt.appointment_id)
             ).first()
     else:
+        if not receipt.invoice_number:
+            receipt.invoice_number = generate_unique_receipt_number(db, "INV")
+        receipt.unit_price = fee
+        receipt.quantity = 1
+        receipt.subtotal = inv_bd["subtotal"]
+        receipt.tax_rate = inv_bd["tax_rate"]
+        receipt.tax_amount = inv_bd["tax_amount"]
         receipt.amount = fee
         receipt.payment_status = getattr(appt, 'payment_status', receipt.payment_status)
         receipt.payment_method = getattr(appt, 'payment_method', receipt.payment_method)
@@ -661,6 +718,57 @@ def download_shop_payment_receipt_pdf(
         headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )
 
+
+@router.post("/shop/receipts/orders/{order_id}/generate-invoice")
+def generate_order_invoice(
+    order_id: int,
+    req: GenerateInvoiceRequest,
+    current_shop: Shop = Depends(get_current_shop),
+    db: Session = Depends(get_db)
+):
+    """Explicitly generate or update an itemized store invoice for an Order, keeping totals strictly consistent."""
+    order = db.query(Order).filter(Order.id == order_id, Order.shop_id == current_shop.id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found in your shop.")
+
+    receipt = get_or_create_payment_receipt_for_order(db, order, shop=current_shop)
+    disc = max(0.0, float(req.discount_amount or 0.0))
+    tax_r = max(0.0, float(req.tax_rate if req.tax_rate is not None else 12.0))
+    net_amt = round(max(0.0, float(order.unit_price or 0.0) * int(order.quantity or 1) - disc), 2)
+    inv_bd = compute_invoice_breakdown(net_amt, int(order.quantity or 1), tax_r, disc)
+
+    if not receipt.invoice_number:
+        receipt.invoice_number = generate_unique_receipt_number(db, "INV")
+    receipt.unit_price = float(order.unit_price or inv_bd["unit_price"])
+    receipt.quantity = inv_bd["quantity"]
+    receipt.subtotal = inv_bd["subtotal"]
+    receipt.tax_rate = inv_bd["tax_rate"]
+    receipt.tax_amount = inv_bd["tax_amount"]
+    receipt.discount_amount = inv_bd["discount_amount"]
+    receipt.amount = net_amt
+    order.total_amount = net_amt
+    if req.notes:
+        receipt.notes = req.notes
+    db.commit()
+    db.refresh(receipt)
+    return {
+        "status": "success",
+        "message": f"Invoice {receipt.invoice_number} generated for Order #{order.order_number}.",
+        "receipt": {
+            "id": receipt.id,
+            "invoice_number": receipt.invoice_number,
+            "receipt_number": receipt.receipt_number,
+            "order_number": receipt.order_number,
+            "unit_price": receipt.unit_price,
+            "quantity": receipt.quantity,
+            "subtotal": receipt.subtotal,
+            "tax_rate": receipt.tax_rate,
+            "tax_amount": receipt.tax_amount,
+            "discount_amount": receipt.discount_amount,
+            "amount": receipt.amount,
+            "payment_status": receipt.payment_status
+        }
+    }
 
 @router.post("/shop/receipts/orders/{order_id}/confirm-cash")
 def confirm_order_cash_payment(

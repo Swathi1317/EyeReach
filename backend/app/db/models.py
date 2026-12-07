@@ -69,6 +69,8 @@ class Product(Base):
     lens_height_mm = Column(Float, nullable=True) # B
     
     price = Column(Float, nullable=False)
+    cost_price = Column(Float, nullable=True)
+    category = Column(String(80), nullable=True) # Sunglasses, Computer Glasses, Reading Glasses, Premium Frames, etc.
     stock_quantity = Column(Integer, default=1)
     gender_category = Column(String(50), default="Unisex") # Men, Women, Unisex, Kids
     description = Column(Text, nullable=True)
@@ -79,6 +81,7 @@ class Product(Base):
     angled_image = Column(String(500), nullable=True)
     
     is_active = Column(Boolean, default=True)
+    is_sample_demo = Column(Boolean, default=False)
     view_count = Column(Integer, default=0)
     selection_count = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
@@ -330,6 +333,13 @@ class PaymentReceipt(Base):
     shop_address = Column(Text, nullable=True)
 
     description = Column(Text, nullable=False)
+    invoice_number = Column(String(60), nullable=True, index=True)
+    unit_price = Column(Float, nullable=True)
+    quantity = Column(Integer, default=1)
+    subtotal = Column(Float, nullable=True)
+    tax_rate = Column(Float, default=12.0)
+    tax_amount = Column(Float, default=0.0)
+    discount_amount = Column(Float, default=0.0)
     amount = Column(Float, nullable=False)
     currency = Column(String(10), default="₹")
     payment_method = Column(String(50), default="Cash on Delivery") # "Cash on Delivery", "Cash on Visit", "Store Direct UPI", "Store POS Card"

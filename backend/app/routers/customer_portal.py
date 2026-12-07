@@ -2344,7 +2344,7 @@ def checkout_cart(
 
     # Determine payment method and status
     pay_method = (req.payment_method or "Cash on Delivery").strip()
-    is_online_paid = pay_method in ["UPI", "Credit Card", "Debit Card", "Net Banking", "Store Direct UPI", "Store POS Card"]
+    is_online_paid = pay_method in ["UPI", "UPI Online", "Online Paid", "Credit Card", "Debit Card", "Net Banking", "Store Direct UPI", "Store POS Card"]
     pay_status = "Paid" if is_online_paid else "Pending"
     tx_id = f"TXN-{datetime.datetime.utcnow().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(3).upper()}" if is_online_paid else None
     paid_dt = datetime.datetime.utcnow() if is_online_paid else None
@@ -2356,9 +2356,14 @@ def checkout_cart(
         if not prod or not prod.is_active:
             continue
 
-        # Check stock
-        qty = min(item.quantity, max(1, prod.stock_quantity))
-        prod.stock_quantity = max(0, prod.stock_quantity - qty)
+        # Enforce real stock check before committing order
+        if int(prod.stock_quantity or 0) <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Sorry, '{prod.name}' is currently out of stock. Please remove it from your cart before checking out."
+            )
+        qty = min(int(item.quantity or 1), int(prod.stock_quantity))
+        prod.stock_quantity = max(0, int(prod.stock_quantity) - qty)
 
         # Look up customer requirement answers for this specific cart item
         linked_req = None

@@ -477,17 +477,29 @@ def generate_payment_receipt_pdf(receipt) -> bytes:
     story.append(Spacer(1, 4))
 
     curr = receipt.currency or "₹"
+    qty = int(getattr(receipt, 'quantity', 1) or 1)
+    u_price = float(getattr(receipt, 'unit_price', None) or (float(receipt.amount or 0) / max(1, qty)))
+    tax_rate = float(getattr(receipt, 'tax_rate', 12.0) or 12.0)
+    subtotal = float(getattr(receipt, 'subtotal', None) or round(float(receipt.amount or 0) / (1.0 + tax_rate / 100.0), 2))
+    tax_amt = float(getattr(receipt, 'tax_amount', None) or round(float(receipt.amount or 0) - subtotal, 2))
+    disc_amt = float(getattr(receipt, 'discount_amount', 0.0) or 0.0)
+    inv_no = getattr(receipt, 'invoice_number', None) or receipt.receipt_number
+
     item_rows = [
         [
-            Paragraph("<b>Description / Service</b>", label_style),
+            Paragraph(f"<b>Description / Service (Invoice #{inv_no})</b>", label_style),
             Paragraph("<b>Total Amount</b>", ParagraphStyle('RHead', parent=label_style, alignment=TA_RIGHT))
         ],
         [
-            Paragraph(str(receipt.description or "Optical Product / Service"), val_style),
-            Paragraph(f"<b>{curr}{float(receipt.amount or 0):.2f}</b>", ParagraphStyle('RAmount', parent=val_bold, alignment=TA_RIGHT))
+            Paragraph(f"{str(receipt.description or 'Optical Product / Service')}<br/><font color='#64748b' size='8'>Qty: {qty} × Unit Price: {curr}{u_price:.2f}</font>", val_style),
+            Paragraph(f"{curr}{(u_price * qty):.2f}", ParagraphStyle('RAmount', parent=val_bold, alignment=TA_RIGHT))
         ],
         [
-            Paragraph("<b>TOTAL PAYABLE:</b>", ParagraphStyle('TotL', parent=label_style, alignment=TA_RIGHT)),
+            Paragraph(f"Taxable Subtotal &amp; Optical GST ({tax_rate:.0f}% inclusive: {curr}{tax_amt:.2f})" + (f" • Discount: -{curr}{disc_amt:.2f}" if disc_amt > 0 else ""), val_style),
+            Paragraph(f"{curr}{subtotal:.2f} + {curr}{tax_amt:.2f}", ParagraphStyle('SubA', parent=val_style, alignment=TA_RIGHT))
+        ],
+        [
+            Paragraph("<b>FINAL PAYABLE AMOUNT:</b>", ParagraphStyle('TotL', parent=label_style, alignment=TA_RIGHT)),
             Paragraph(f"<b>{curr}{float(receipt.amount or 0):.2f}</b>", ParagraphStyle('TotV', parent=title_style, fontSize=12, leading=14, alignment=TA_RIGHT))
         ]
     ]

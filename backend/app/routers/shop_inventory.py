@@ -26,7 +26,9 @@ HEADER_MAPPINGS = {
     'name': {'productname', 'framename', 'producttitle', 'title'},
     'pid': {'framemodel', 'framemodelproductid', 'modelid', 'model', 'productid', 'productcode', 'framecode', 'code'},
     'description': {'description', 'productdescription', 'desc', 'details'},
-    'price': {'price', 'mrp', 'cost', 'unitprice', 'rate'},
+    'price': {'price', 'sellingprice', 'mrp', 'unitprice', 'rate'},
+    'cost_price': {'costprice', 'cost', 'wholesaleprice', 'purchaseprice'},
+    'category': {'category', 'productcategory', 'eyewearcategory'},
     'material': {'material', 'framematerial'},
     'color': {'colour', 'color', 'framecolour', 'framecolor'},
     'shape': {'frameshape', 'shape'},
@@ -62,8 +64,11 @@ class ProductCreateRequest(BaseModel):
     frame_width_mm: Optional[float] = None
     lens_height_mm: Optional[float] = None
     price: float
+    cost_price: Optional[float] = None
+    category: Optional[str] = None
     stock_quantity: int = 1
     gender_category: str = "Unisex"
+    is_sample_demo: Optional[bool] = False
     description: Optional[str] = None
     front_image: Optional[str] = None
     side_image: Optional[str] = None
@@ -83,12 +88,18 @@ class ProductUpdateRequest(BaseModel):
     frame_width_mm: Optional[float] = None
     lens_height_mm: Optional[float] = None
     price: Optional[float] = None
+    cost_price: Optional[float] = None
+    category: Optional[str] = None
     stock_quantity: Optional[int] = None
     gender_category: Optional[str] = None
+    is_active: Optional[bool] = None
     description: Optional[str] = None
     front_image: Optional[str] = None
     side_image: Optional[str] = None
     angled_image: Optional[str] = None
+
+class ProductStatusUpdate(BaseModel):
+    is_active: bool
 
 class PriceUpdate(BaseModel):
     price: float
@@ -171,17 +182,38 @@ def get_dashboard_stats(current_shop: Shop = Depends(get_current_shop), db: Sess
         1 for o in orders if (o.status or "") in ("Confirmed", "Preparing Lenses", "Dispatched", "Delivered", "Customer Received", "Ready for Pickup", "Completed")
     )
     units_sold = sum(int(o.quantity or 1) for o in active_orders)
-    sales_rate_pct = round((len(active_orders) / total_orders) * 100.0, 1) if total_orders > 0 else 0.0
-    stock_turnover_pct = round((units_sold / max(1, units_sold + total_frames)) * 100.0, 1) if (units_sold + total_frames) > 0 else 0.0
-    profit_margin_pct = 42.0 if total_sales > 0 else 0.0
-    estimated_cost = round(total_sales * 0.58, 2)
-    estimated_profit = round(total_sales - estimated_cost, 2)
-    realized_profit = round(collected_revenue * 0.42, 2)
+    prod_lookup = {p.id: p for p in products}
+    total_views_shop = sum(int(p.view_count or 0) for p in products)
+    # Use actual Product.cost_price when available; fallback cleanly if missing
+    estimated_cost = 0.0
+    for o in active_orders:
+        qty = int(o.quantity or 1)
+        p_obj = prod_lookup.get(o.product_id) or (o.product if hasattr(o, "product") else None)
+        u_cost = float(p_obj.cost_price) if (p_obj and p_obj.cost_price is not None) else round(float(o.unit_price or 0) * 0.58, 2)
+        estimated_cost += u_cost * qty
+    estimated_cost += round(home_test_revenue * 0.58, 2)
+    estimated_cost = round(estimated_cost, 2)
+    estimated_profit = round(max(0.0, total_sales - estimated_cost), 2)
+    profit_margin_pct = round((estimated_profit / total_sales) * 100.0, 1) if total_sales > 0 else 0.0
+    realized_profit = round(collected_revenue * (profit_margin_pct / 100.0), 2) if total_sales > 0 else 0.0
 
-    active_appointments_count = db.query(Appointment).filter(
+    # Sales rate: conversion vs visitors if view data exists, else fulfilled/active ratio
+    if total_views_shop > 0 and total_orders > 0:
+        sales_rate_pct = round(min(100.0, (total_orders / total_views_shop) * 100.0), 1)
+    elif total_orders > 0:
+        sales_rate_pct = round((len(active_orders) / total_orders) * 100.0, 1)
+    else:
+        sales_rate_pct = 0.0
+    stock_turnover_pct = round((units_sold / max(1, units_sold + total_frames)) * 100.0, 1) if (units_sold + total_frames) > 0 else 0.0
+
+    shop_appts = db.query(Appointment).filter(
         (Appointment.shop_id == current_shop.id) | ((Appointment.shop_id == None) if current_shop.id == 1 else False),
         Appointment.appointment_type == "home_testing"
-    ).count()
+    ).all()
+    active_appointments_count = len(shop_appts)
+    home_visits_count = sum(1 for a in shop_appts if (a.service_type or "both") in ("vision_test", "both"))
+    frame_trials_count = sum(1 for a in shop_appts if (a.service_type or "both") in ("frame_trial", "both") or bool(a.selected_frames_json))
+    completed_trials_count = sum(1 for a in shop_appts if (a.visit_status or a.status) == "Completed" and ((a.service_type or "both") in ("frame_trial", "both") or bool(a.selected_frames_json)))
 
     recent_orders = [
         {
@@ -215,6 +247,10 @@ def get_dashboard_stats(current_shop: Shop = Depends(get_current_shop), db: Sess
         "pending_orders_count": pending_orders_count,
         "fulfilled_orders_count": fulfilled_orders_count,
         "active_appointments_count": active_appointments_count,
+        "home_visits_count": home_visits_count,
+        "frame_trials_count": frame_trials_count,
+        "completed_trials_count": completed_trials_count,
+        "total_visitors": total_views_shop,
         "sales_overview": {
             "total_revenue": total_sales,
             "collected_revenue": collected_revenue,
@@ -234,6 +270,107 @@ def get_dashboard_stats(current_shop: Shop = Depends(get_current_shop), db: Sess
         "recent_orders": recent_orders
     }
 
+@router.get("/analytics")
+def get_shop_analytics(current_shop: Shop = Depends(get_current_shop), db: Session = Depends(get_db)):
+    """Real database-backed store analytics: time-series revenue, top frames, brands, categories, and order breakdown."""
+    if getattr(current_shop, "_caller_role", None) == "optometrist":
+        raise HTTPException(status_code=403, detail="Optometrist accounts are restricted from viewing commercial analytics.")
+
+    now = datetime.datetime.utcnow()
+    today_date = now.date()
+    week_ago = now - datetime.timedelta(days=7)
+    month_ago = now - datetime.timedelta(days=30)
+
+    products = db.query(Product).filter(Product.shop_id == current_shop.id).all()
+    prod_map = {p.id: p for p in products}
+    orders = db.query(Order).filter(Order.shop_id == current_shop.id).order_by(Order.created_at.desc()).all()
+    active_orders = [o for o in orders if (o.status or "") not in ("Rejected", "Cancelled")]
+
+    total_orders = len(orders)
+    completed_orders = sum(1 for o in orders if (o.status or "") in ("Delivered", "Completed", "Customer Received", "Ready for Pickup"))
+    pending_orders = sum(1 for o in orders if (o.status or "") in ("Order Placed", "Placed", "Pending", "Confirmed", "Preparing Lenses", "Dispatched"))
+    cancelled_orders = sum(1 for o in orders if (o.status or "") in ("Rejected", "Cancelled"))
+
+    total_sales = round(sum(float(o.total_amount or 0) for o in active_orders), 2)
+    monthly_revenue = round(sum(float(o.total_amount or 0) for o in active_orders if o.created_at and o.created_at >= month_ago), 2)
+    weekly_revenue = round(sum(float(o.total_amount or 0) for o in active_orders if o.created_at and o.created_at >= week_ago), 2)
+    daily_revenue = round(sum(float(o.total_amount or 0) for o in active_orders if o.created_at and o.created_at.date() == today_date), 2)
+
+    estimated_cost = 0.0
+    frame_agg = {}
+    brand_agg = {}
+    cat_agg = {}
+
+    for o in active_orders:
+        qty = int(o.quantity or 1)
+        amt = float(o.total_amount or 0)
+        p_obj = prod_map.get(o.product_id) or o.product
+        u_cost = float(p_obj.cost_price) if (p_obj and p_obj.cost_price is not None) else round(float(o.unit_price or 0) * 0.58, 2)
+        estimated_cost += u_cost * qty
+
+        fkey = o.product_code or str(o.product_id)
+        if fkey not in frame_agg:
+            frame_agg[fkey] = {"product_code": fkey, "name": o.product_name, "brand": p_obj.brand if p_obj else "EyeReach", "units": 0, "revenue": 0.0}
+        frame_agg[fkey]["units"] += qty
+        frame_agg[fkey]["revenue"] = round(frame_agg[fkey]["revenue"] + amt, 2)
+
+        b_name = (p_obj.brand if p_obj and p_obj.brand else "EyeReach")
+        if b_name not in brand_agg:
+            brand_agg[b_name] = {"brand": b_name, "units": 0, "revenue": 0.0}
+        brand_agg[b_name]["units"] += qty
+        brand_agg[b_name]["revenue"] = round(brand_agg[b_name]["revenue"] + amt, 2)
+
+        c_name = (p_obj.category if p_obj and p_obj.category else (p_obj.gender_category if p_obj else "Unisex")) or "Unisex"
+        if c_name not in cat_agg:
+            cat_agg[c_name] = {"category": c_name, "units": 0, "revenue": 0.0}
+        cat_agg[c_name]["units"] += qty
+        cat_agg[c_name]["revenue"] = round(cat_agg[c_name]["revenue"] + amt, 2)
+
+    estimated_profit = round(max(0.0, total_sales - estimated_cost), 2)
+
+    # Daily trend for last 7 days
+    daily_series = []
+    for d_off in range(6, -1, -1):
+        day = today_date - datetime.timedelta(days=d_off)
+        day_rev = round(sum(float(o.total_amount or 0) for o in active_orders if o.created_at and o.created_at.date() == day), 2)
+        day_cnt = sum(1 for o in active_orders if o.created_at and o.created_at.date() == day)
+        daily_series.append({"label": day.strftime("%d %b"), "revenue": day_rev, "orders": day_cnt})
+
+    # Monthly trend for last 6 months
+    monthly_series = []
+    for m_off in range(5, -1, -1):
+        # Compute month/year step accurately
+        yr = today_date.year
+        mo = today_date.month - m_off
+        while mo <= 0:
+            mo += 12
+            yr -= 1
+        m_rev = round(sum(float(o.total_amount or 0) for o in active_orders if o.created_at and o.created_at.year == yr and o.created_at.month == mo), 2)
+        m_cnt = sum(1 for o in active_orders if o.created_at and o.created_at.year == yr and o.created_at.month == mo)
+        monthly_series.append({"label": datetime.date(yr, mo, 1).strftime("%b %Y"), "revenue": m_rev, "orders": m_cnt})
+
+    best_selling_frames = sorted(frame_agg.values(), key=lambda x: (x["units"], x["revenue"]), reverse=True)[:5]
+    popular_brands = sorted(brand_agg.values(), key=lambda x: (x["revenue"], x["units"]), reverse=True)[:6]
+    category_performance = sorted(cat_agg.values(), key=lambda x: (x["revenue"], x["units"]), reverse=True)
+
+    return {
+        "has_data": len(active_orders) > 0,
+        "total_sales": total_sales,
+        "monthly_revenue": monthly_revenue,
+        "weekly_revenue": weekly_revenue,
+        "daily_revenue": daily_revenue,
+        "estimated_profit": estimated_profit,
+        "total_orders": total_orders,
+        "completed_orders": completed_orders,
+        "pending_orders": pending_orders,
+        "cancelled_orders": cancelled_orders,
+        "best_selling_frames": best_selling_frames,
+        "popular_brands": popular_brands,
+        "category_performance": category_performance,
+        "daily_sales_series": daily_series,
+        "monthly_sales_series": monthly_series,
+    }
+
 # ----------------- MODULE 3: FRAME INVENTORY CRUD -----------------
 
 @router.get("/products")
@@ -242,11 +379,15 @@ def list_shop_products(
     shape: Optional[str] = None,
     material: Optional[str] = None,
     gender: Optional[str] = None,
+    category: Optional[str] = None,
     stock_status: Optional[str] = None, # 'in_stock' | 'out_of_stock'
+    include_inactive: bool = False,
     current_shop: Shop = Depends(get_current_shop),
     db: Session = Depends(get_db)
 ):
-    query = db.query(Product).filter(Product.shop_id == current_shop.id, Product.is_active == True)
+    query = db.query(Product).filter(Product.shop_id == current_shop.id)
+    if not include_inactive:
+        query = query.filter(Product.is_active == True)
 
     if search:
         s = f"%{search.strip()}%"
@@ -265,6 +406,9 @@ def list_shop_products(
 
     if gender and gender != "All":
         query = query.filter(Product.gender_category.ilike(gender))
+
+    if category and category != "All":
+        query = query.filter(Product.category.ilike(category))
 
     if stock_status == "in_stock":
         query = query.filter(Product.stock_quantity > 0)
@@ -295,8 +439,13 @@ def list_shop_products(
                 "frame_width_mm": p.frame_width_mm,
                 "lens_height_mm": p.lens_height_mm,
                 "price": p.price,
+                "cost_price": p.cost_price if p.cost_price is not None else round(float(p.price or 0) * 0.58, 2),
+                "category": p.category or p.gender_category or "Unisex",
                 "stock_quantity": p.stock_quantity,
                 "gender_category": p.gender_category,
+                "is_active": p.is_active,
+                "is_sample_demo": bool(p.is_sample_demo),
+                "availability_status": "Disabled" if not p.is_active else ("In Stock" if (p.stock_quantity or 0) > 0 else "Out of Stock"),
                 "description": p.description,
                 "front_image": p.front_image,
                 "side_image": p.side_image or p.front_image,
@@ -342,6 +491,13 @@ def create_shop_product(req: ProductCreateRequest, current_shop: Shop = Depends(
     side_img = (req.side_image or "").strip() or front_img
     angled_img = (req.angled_image or "").strip() or front_img
 
+    if req.price < 0:
+        raise HTTPException(status_code=400, detail="Selling price cannot be negative.")
+    if req.stock_quantity < 0:
+        raise HTTPException(status_code=400, detail="Stock quantity cannot be negative.")
+    resolved_cost = float(req.cost_price) if req.cost_price is not None else round(float(req.price) * 0.58, 2)
+    resolved_category = (req.category or req.gender_category or "Unisex").strip()
+
     new_prod = Product(
         product_id=pid,
         shop_id=current_shop.id,
@@ -358,6 +514,8 @@ def create_shop_product(req: ProductCreateRequest, current_shop: Shop = Depends(
         frame_width_mm=req.frame_width_mm or (2 * (req.lens_width_mm or 50) + (req.bridge_width_mm or 18)),
         lens_height_mm=req.lens_height_mm,
         price=req.price,
+        cost_price=resolved_cost,
+        category=resolved_category,
         stock_quantity=req.stock_quantity,
         gender_category=req.gender_category.strip(),
         description=req.description,
@@ -366,6 +524,7 @@ def create_shop_product(req: ProductCreateRequest, current_shop: Shop = Depends(
         angled_image=angled_img,
         view_count=0,
         selection_count=0,
+        is_sample_demo=bool(req.is_sample_demo),
         is_active=True
     )
     db.add(new_prod)
@@ -438,9 +597,21 @@ def update_product_stock(id: int, req: StockUpdate, current_shop: Shop = Depends
     product = db.query(Product).filter(Product.id == id, Product.shop_id == current_shop.id).first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found.")
-    product.stock_quantity = req.stock_quantity
+    product.stock_quantity = max(0, req.stock_quantity)
     db.commit()
     return {"status": "success", "message": f"Stock quantity updated to {product.stock_quantity}.", "stock": product.stock_quantity}
+
+@router.patch("/products/{id}/status")
+def toggle_product_active_status(id: int, req: ProductStatusUpdate, current_shop: Shop = Depends(get_current_shop), db: Session = Depends(get_db)):
+    if getattr(current_shop, "_caller_role", None) == "optometrist":
+        raise HTTPException(status_code=403, detail="Optometrist accounts are restricted from modifying shop inventory.")
+    product = db.query(Product).filter(Product.id == id, Product.shop_id == current_shop.id).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found in your inventory.")
+    product.is_active = bool(req.is_active)
+    db.commit()
+    state_label = "enabled" if product.is_active else "disabled"
+    return {"status": "success", "message": f"Frame '{product.name}' has been {state_label}.", "is_active": product.is_active}
 
 # ----------------- MODULE 4: BULK UPLOAD & TEMPLATE -----------------
 
@@ -491,6 +662,7 @@ def download_template(format: str = Query("csv", pattern="^(csv|xlsx)$")):
 @router.post("/products/bulk-upload")
 async def bulk_upload_frames(
     file: UploadFile = File(...),
+    dry_run: bool = Query(False),
     current_shop: Shop = Depends(get_current_shop),
     db: Session = Depends(get_db)
 ):
@@ -557,6 +729,7 @@ async def bulk_upload_frames(
     )
 
     imported_products = []
+    preview_rows = []
     errors = []
     seen_in_batch = set()
 
@@ -578,6 +751,7 @@ async def bulk_upload_frames(
         name = get_val('name')
         pid = get_val('pid')
         raw_price = get_val('price')
+        raw_cost_price = get_val('cost_price', '')
         raw_stock = get_val('stock', '1')
         material = get_val('material', 'Acetate')
         color = get_val('color', 'Black')
@@ -587,6 +761,7 @@ async def bulk_upload_frames(
         image_ref = get_val('image', '')
         frame_type = get_val('frame_type', 'Full Rim')
         gender = get_val('gender', 'Unisex')
+        category_val = get_val('category', '') or gender or 'Unisex'
 
         # Row validations
         if not brand:
@@ -677,11 +852,23 @@ async def bulk_upload_frames(
         side_img = front_img
         angled_img = front_img
 
+        cost_val = round(price_val * 0.58, 2)
+        if raw_cost_price:
+            try:
+                clean_cp = str(raw_cost_price).replace("₹", "").replace("$", "").replace(",", "").strip()
+                parsed_cp = float(clean_cp)
+                if parsed_cp >= 0:
+                    cost_val = parsed_cp
+            except Exception:
+                errors.append({"row": row_num, "error": f"Invalid Cost Price '{raw_cost_price}' for Frame Model '{pid}'."})
+                continue
+
         p = Product(
             product_id=pid,
             shop_id=current_shop.id,
             brand=brand,
             name=name,
+            category=category_val,
             shape=shape,
             material=material,
             color=color,
@@ -692,6 +879,7 @@ async def bulk_upload_frames(
             temple_length_mm=tl,
             frame_width_mm=fw,
             price=price_val,
+            cost_price=cost_val,
             stock_quantity=stock_val,
             gender_category=gender,
             description=desc,
@@ -700,11 +888,37 @@ async def bulk_upload_frames(
             angled_image=angled_img,
             view_count=0,
             selection_count=0,
+            is_sample_demo=False,
             is_active=True
         )
         imported_products.append(p)
+        preview_rows.append({
+            "row": row_num,
+            "product_id": pid,
+            "brand": brand,
+            "name": name,
+            "category": category_val,
+            "shape": shape,
+            "material": material,
+            "color": color,
+            "size": dimensions,
+            "cost_price": cost_val,
+            "price": price_val,
+            "stock_quantity": stock_val
+        })
         seen_in_batch.add(pid)
         existing_pids.add(pid)
+
+    if dry_run:
+        return {
+            "status": "preview",
+            "total_rows_processed": len(preview_rows) + len(errors),
+            "valid_count": len(preview_rows),
+            "error_count": len(errors),
+            "preview_rows": preview_rows,
+            "errors": errors,
+            "message": f"Preview ready: {len(preview_rows)} valid frame(s) and {len(errors)} validation issue(s)."
+        }
 
     if imported_products:
         db.add_all(imported_products)
@@ -714,9 +928,10 @@ async def bulk_upload_frames(
 
     return {
         "status": "success" if imported_products else "error",
-        "total_rows_processed": len(data_rows),
+        "total_rows_processed": len(imported_products) + len(errors),
         "imported_count": len(imported_products),
         "error_count": len(errors),
+        "preview_rows": preview_rows,
         "errors": errors,
         "message": f"Successfully imported {len(imported_products)} frames into your inventory." if imported_products else "No frames were imported. Please check row validation errors below."
     }
@@ -890,9 +1105,17 @@ def update_order_status(id: int, req: OrderStatusUpdate, current_shop: Shop = De
     order = db.query(Order).filter(Order.id == id, Order.shop_id == current_shop.id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found.")
-    order.status = req.status
+    prev_status = (order.status or "").lower()
+    next_status = req.status
+    order.status = next_status
     if req.rejection_reason:
         order.rejection_reason = req.rejection_reason.strip()
+
+    # Restore product stock if transitioning from an active order to Rejected/Cancelled
+    if next_status.lower() in ("rejected", "cancelled") and prev_status not in ("rejected", "cancelled"):
+        prod = db.query(Product).filter(Product.id == order.product_id).first()
+        if prod:
+            prod.stock_quantity = int(prod.stock_quantity or 0) + int(order.quantity or 1)
 
     # Automatically notify customer of order progression
     if order.customer_id:
@@ -1602,10 +1825,15 @@ def update_home_trial_status(
         raise HTTPException(status_code=404, detail="Home trial appointment request not found.")
 
     appt.visit_status = req.status
-    if req.status.lower() in ["accepted", "scheduled", "in progress", "final frame selected", "completed"]:
-        appt.status = "Confirmed" if req.status.lower() != "completed" else "Completed"
-    elif req.status.lower() == "rejected":
+    st_low = req.status.strip().lower()
+    if st_low in ["accepted", "scheduled", "dispatched", "trial in progress", "in progress", "final frame selected"]:
+        appt.status = "Confirmed"
+    elif st_low == "completed":
+        appt.status = "Completed"
+    elif st_low == "rejected":
         appt.status = "Rejected"
+    elif st_low == "cancelled":
+        appt.status = "Cancelled"
 
     if req.rejection_reason:
         appt.rejection_reason = req.rejection_reason.strip()
