@@ -260,10 +260,13 @@ export default function AuthPage({ onLogin }) {
           password: shopForm.password
         });
         localStorage.setItem('smartframe_token', res.data.token);
+        const resolvedRole = res.data.role || 'shop_owner';
         onLogin({
           isGuest: false,
-          role: 'shop_owner',
-          ...res.data.shop
+          ...(res.data.shop || {}),
+          ...(res.data.user || {}),
+          ...(res.data.optometrist || {}),
+          role: resolvedRole
         }, true);
       } else {
         if (shopForm.password !== shopForm.confirm_password) {

@@ -739,10 +739,12 @@ def confirm_appointment_cash_payment(
     Shop Owner confirms physical cash collection or direct payment for an Appointment visit.
     Transitions payment status to 'Paid' and issues an official Paid Payment Receipt.
     """
-    appt = db.query(Appointment).filter(
-        Appointment.id == appt_id,
-        (Appointment.shop_id == current_shop.id) | (Appointment.shop_id == None)
-    ).first()
+    appt_query = db.query(Appointment).filter(Appointment.id == appt_id)
+    if current_shop.id == 1:
+        appt_query = appt_query.filter((Appointment.shop_id == current_shop.id) | (Appointment.shop_id == None))
+    else:
+        appt_query = appt_query.filter(Appointment.shop_id == current_shop.id)
+    appt = appt_query.first()
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found in your shop.")
 
@@ -841,10 +843,12 @@ def mark_appointment_payment_failed(
     If cash collection was refused or appointment payment failed, mark status as Failed.
     Does NOT issue a paid receipt.
     """
-    appt = db.query(Appointment).filter(
-        Appointment.id == appt_id,
-        (Appointment.shop_id == current_shop.id) | (Appointment.shop_id == None)
-    ).first()
+    appt_query = db.query(Appointment).filter(Appointment.id == appt_id)
+    if current_shop.id == 1:
+        appt_query = appt_query.filter((Appointment.shop_id == current_shop.id) | (Appointment.shop_id == None))
+    else:
+        appt_query = appt_query.filter(Appointment.shop_id == current_shop.id)
+    appt = appt_query.first()
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found.")
 

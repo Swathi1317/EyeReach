@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from typing import Optional, List
 from sqlalchemy.orm import Session
 from ..db.database import get_db
-from ..db.models import Doctor, Appointment, Shop, Product, CustomerRequirement
+from ..db.models import Doctor, Appointment, Shop, Product, CustomerRequirement, Customer, CustomerNotification
 
 router = APIRouter(prefix="/api/doctor", tags=["Doctor & Optometrist Portal"])
 
@@ -289,11 +289,42 @@ def update_appointment_status(
         raise HTTPException(status_code=404, detail="Appointment not found or not assigned to you.")
 
     appt.status = new_status
+    appt.visit_status = new_status
     if req.notes is not None:
         appt.doctor_notes = req.notes.strip()
 
     db.commit()
     db.refresh(appt)
+
+    # Sync AppointmentConfirmationReceipt & CustomerNotification back to Customer Dashboard
+    receipt_num = None
+    try:
+        if new_status == "Confirmed":
+            from .receipts import get_or_create_appointment_receipt
+            rcpt = get_or_create_appointment_receipt(db, appt, appt.shop)
+            receipt_num = rcpt.receipt_number if rcpt else None
+
+        clean_mob = "".join(ch for ch in (appt.mobile_number or "") if ch.isdigit())[-10:]
+        cust = db.query(Customer).filter(
+            (Customer.mobile.endswith(clean_mob) if clean_mob else False) | (Customer.email == appt.email)
+        ).first()
+        if cust:
+            action_text = "approved & confirmed" if new_status == "Confirmed" else ("declined" if new_status == "Rejected" else f"updated to {new_status}")
+            msg = f"Optometrist {current_doctor.name} has {action_text} your appointment #{appt.appointment_id} for {appt.appointment_date} at {appt.appointment_time}."
+            if receipt_num:
+                msg += f" Confirmation Receipt: {receipt_num}."
+            notif = CustomerNotification(
+                customer_id=cust.id,
+                shop_id=appt.shop_id or current_doctor.shop_id,
+                title=f"Appointment {new_status}",
+                message=msg,
+                notification_type="vision_test",
+                reference_id=appt.appointment_id
+            )
+            db.add(notif)
+            db.commit()
+    except Exception:
+        pass
 
     action_label = "approved" if new_status == "Confirmed" else "rejected" if new_status == "Rejected" else "updated"
 
@@ -302,6 +333,7 @@ def update_appointment_status(
         "message": f"Appointment {appt.appointment_id} has been {action_label} successfully.",
         "appointment_id": appt.appointment_id,
         "new_status": appt.status,
+        "receipt_number": receipt_num,
         "doctor_notes": appt.doctor_notes
     }
 

@@ -344,6 +344,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
       setCashSuccessMsg(res.data?.message || 'Cash collection confirmed! Official paid receipt generated.');
       fetchShopReceipts();
       fetchOrders();
+      fetchStats();
       if (typeof fetchHomeTrials === 'function') fetchHomeTrials();
       if (typeof fetchVisionTests === 'function') fetchVisionTests();
       setTimeout(() => {
@@ -636,7 +637,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
       fetchProfile();
       fetchShopReceipts();
     }
-  }, [isOptometrist]);
+  }, [isOptometrist, shopUser?.id]);
 
   useEffect(() => {
     if (isOptometrist) {
@@ -1461,6 +1462,46 @@ export default function ShopDashboard({ shopUser, onLogout }) {
           {/* TAB 1: MODULE 2 - DASHBOARD */}
           {activeTab === 'dashboard' && (
             <div>
+              {!loadingStats && (stats?.total_products || 0) === 0 && (
+                <div style={{
+                  marginBottom: '1.25rem',
+                  padding: '1rem 1.25rem',
+                  backgroundColor: '#eff6ff',
+                  border: '1px solid #bfdbfe',
+                  borderRadius: '12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '12px'
+                }}>
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: '0.94rem', color: '#0f2a56' }}>
+                      Store Catalog Empty — Add Frames to Receive Customer Orders
+                    </div>
+                    <div style={{ fontSize: '0.80rem', color: '#1e3a8a', marginTop: '2px' }}>
+                      Customers can only browse, try on, and purchase frames listed in your store inventory. Add your first frame or import an Excel/CSV sheet to activate sales &amp; revenue tracking.
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('add_frame')}
+                      style={{ padding: '0.5rem 0.9rem', background: '#0f2a56', color: '#ffffff', border: 'none', borderRadius: '8px', fontWeight: 700, fontSize: '0.80rem', cursor: 'pointer' }}
+                    >
+                      + Add Frame
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('bulk_upload')}
+                      style={{ padding: '0.5rem 0.9rem', background: '#ffffff', color: '#0f2a56', border: '1px solid #bfdbfe', borderRadius: '8px', fontWeight: 700, fontSize: '0.80rem', cursor: 'pointer' }}
+                    >
+                      Bulk Upload CSV
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* KPI Cards Grid */}
               <div style={{
                 display: 'grid',
@@ -1473,31 +1514,19 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#0f172a', margin: '4px 0' }}>
                     {stats?.total_products || 0}
                   </div>
-                  <div style={{ fontSize: '0.75rem', color: '#0f2a56', fontWeight: 600 }}>Active catalog items</div>
+                  <div style={{ fontSize: '0.75rem', color: '#0f2a56', fontWeight: 600 }}>
+                    {stats?.total_frames || 0} frames in stock • {stats?.out_of_stock_products || 0} out of stock
+                  </div>
                 </div>
 
                 <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                  <div style={{ fontSize: '0.80rem', fontWeight: 600, color: '#64748b' }}>Total Frames in Stock</div>
+                  <div style={{ fontSize: '0.80rem', fontWeight: 600, color: '#64748b' }}>Store Orders</div>
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#0284c7', margin: '4px 0' }}>
-                    {stats?.total_frames || 0}
+                    {stats?.total_orders || 0}
                   </div>
-                  <div style={{ fontSize: '0.75rem', color: '#64748b' }}>Total physical units</div>
-                </div>
-
-                <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                  <div style={{ fontSize: '0.80rem', fontWeight: 600, color: '#64748b' }}>Available Stock Units</div>
-                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#16a34a', margin: '4px 0' }}>
-                    {stats?.available_stock || 0}
+                  <div style={{ fontSize: '0.75rem', color: '#475569', fontWeight: 600 }}>
+                    Pending Confirm: {stats?.pending_orders_count || 0} • Active/Fulfilled: {stats?.fulfilled_orders_count || 0}
                   </div>
-                  <div style={{ fontSize: '0.75rem', color: '#15803d', fontWeight: 600 }}>Ready to dispense</div>
-                </div>
-
-                <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                  <div style={{ fontSize: '0.80rem', fontWeight: 600, color: '#64748b' }}>Out-of-Stock Products</div>
-                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: (stats?.out_of_stock_products || 0) > 0 ? '#ef4444' : '#64748b', margin: '4px 0' }}>
-                    {stats?.out_of_stock_products || 0}
-                  </div>
-                  <div style={{ fontSize: '0.75rem', color: '#dc2626' }}>Requires reorder</div>
                 </div>
 
                 <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
@@ -1505,7 +1534,29 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#0f2a56', margin: '4px 0' }}>
                     ₹{(stats?.sales_overview?.total_revenue || 0).toLocaleString()}
                   </div>
-                  <div style={{ fontSize: '0.75rem', color: '#0f2a56', fontWeight: 600 }}>Store orders fulfilled</div>
+                  <div style={{ fontSize: '0.74rem', color: '#15803d', fontWeight: 700 }}>
+                    Collected: ₹{(stats?.sales_overview?.collected_revenue || 0).toLocaleString()} • Pending: ₹{(stats?.sales_overview?.pending_revenue || 0).toLocaleString()}
+                  </div>
+                </div>
+
+                <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                  <div style={{ fontSize: '0.80rem', fontWeight: 600, color: '#64748b' }}>Sales Rate &amp; Profit</div>
+                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#059669', margin: '4px 0' }}>
+                    ₹{(stats?.sales_overview?.estimated_profit || 0).toLocaleString()}
+                  </div>
+                  <div style={{ fontSize: '0.74rem', color: '#047857', fontWeight: 700 }}>
+                    Sales Rate: {stats?.sales_overview?.sales_rate_pct ?? 0}% • Margin: {stats?.sales_overview?.profit_margin_pct ?? 0}% ({stats?.sales_overview?.units_sold || 0} sold)
+                  </div>
+                </div>
+
+                <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                  <div style={{ fontSize: '0.80rem', fontWeight: 600, color: '#64748b' }}>Home Visits &amp; Trials</div>
+                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#2563eb', margin: '4px 0' }}>
+                    {stats?.active_appointments_count ?? homeAppointments.length}
+                  </div>
+                  <div style={{ fontSize: '0.74rem', color: '#1e3a8a', fontWeight: 600 }}>
+                    Home Test Revenue: ₹{(stats?.sales_overview?.home_test_revenue || 0).toLocaleString()}
+                  </div>
                 </div>
               </div>
 
@@ -3451,8 +3502,8 @@ export default function ShopDashboard({ shopUser, onLogout }) {
 
                           <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-end' }}>
-                              {(o.status === 'Placed' || o.status === 'Pending') && (
-                                <div style={{ display: 'flex', gap: '6px' }}>
+                              {(o.status === 'Order Placed' || o.status === 'Placed' || o.status === 'Pending') && (
+                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                                   <button
                                     onClick={() => handleUpdateOrderStatus(o.id, 'Confirmed')}
                                     style={{
@@ -3467,6 +3518,21 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                     }}
                                   >
                                     ✓ Confirm
+                                  </button>
+                                  <button
+                                    onClick={() => handleUpdateOrderStatus(o.id, 'Preparing Lenses')}
+                                    style={{
+                                      padding: '4px 10px',
+                                      background: '#2563eb',
+                                      color: '#ffffff',
+                                      border: 'none',
+                                      borderRadius: '6px',
+                                      fontSize: '0.74rem',
+                                      fontWeight: 700,
+                                      cursor: 'pointer'
+                                    }}
+                                  >
+                                    Prepare Frames
                                   </button>
                                   <button
                                     onClick={() => setOrderRejectionModal(o)}
@@ -3576,6 +3642,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                 }}
                                 style={{ padding: '0.25rem 0.5rem', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.74rem', background: '#f8fafc', color: '#0f172a', fontWeight: 600 }}
                               >
+                                <option value="Order Placed">Order Placed</option>
                                 <option value="Confirmed">Confirmed</option>
                                 <option value="Preparing Lenses">Preparing Lenses</option>
                                 <option value="Dispatched">Dispatched</option>
@@ -4889,22 +4956,36 @@ export default function ShopDashboard({ shopUser, onLogout }) {
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
-                <div style={{ background: '#f0fdf4', border: '1px solid #86efac', borderRadius: '10px', padding: '1.25rem' }}>
-                  <div style={{ fontSize: '0.78rem', color: '#166534', fontWeight: 700 }}>Total Store Inventory</div>
-                  <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#14532d', margin: '4px 0' }}>{stats?.total_products || 0} Models</div>
-                  <div style={{ fontSize: '0.72rem', color: '#15803d' }}>{stats?.total_frames || 0} physical frame units in stock</div>
+                <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '1.25rem' }}>
+                  <div style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 700 }}>Total Store Inventory</div>
+                  <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#0f2a56', margin: '4px 0' }}>{stats?.total_products || 0} Models</div>
+                  <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                    {stats?.total_frames || 0} units in stock • Stock Turnover: {stats?.sales_overview?.stock_turnover_pct ?? 0}%
+                  </div>
                 </div>
 
-                <div style={{ background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: '10px', padding: '1.25rem' }}>
-                  <div style={{ fontSize: '0.78rem', color: '#1e40af', fontWeight: 700 }}>Total Sales Revenue</div>
-                  <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#1e3a8a', margin: '4px 0' }}>₹{(stats?.sales_overview?.total_revenue || 0).toLocaleString()}</div>
-                  <div style={{ fontSize: '0.72rem', color: '#1d4ed8' }}>Fulfilled customer dispensing orders</div>
+                <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '1.25rem' }}>
+                  <div style={{ fontSize: '0.78rem', color: '#1e3a8a', fontWeight: 700 }}>Total Sales Revenue</div>
+                  <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#0f2a56', margin: '4px 0' }}>₹{(stats?.sales_overview?.total_revenue || 0).toLocaleString()}</div>
+                  <div style={{ fontSize: '0.72rem', color: '#1d4ed8' }}>
+                    Collected: ₹{(stats?.sales_overview?.collected_revenue || 0).toLocaleString()} • Pending COD: ₹{(stats?.sales_overview?.pending_revenue || 0).toLocaleString()}
+                  </div>
+                </div>
+
+                <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '10px', padding: '1.25rem' }}>
+                  <div style={{ fontSize: '0.78rem', color: '#065f46', fontWeight: 700 }}>Estimated Store Profit</div>
+                  <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#047857', margin: '4px 0' }}>₹{(stats?.sales_overview?.estimated_profit || 0).toLocaleString()}</div>
+                  <div style={{ fontSize: '0.72rem', color: '#047857' }}>
+                    Margin: {stats?.sales_overview?.profit_margin_pct ?? 0}% • Realized Profit: ₹{(stats?.sales_overview?.realized_profit || 0).toLocaleString()}
+                  </div>
                 </div>
 
                 <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '1.25rem' }}>
-                  <div style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 700 }}>Active Home Appointments</div>
-                  <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#0f172a', margin: '4px 0' }}>{homeAppointments.length}</div>
-                  <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Doorstep eye examination requests</div>
+                  <div style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 700 }}>Sales Rate &amp; Appointments</div>
+                  <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#2563eb', margin: '4px 0' }}>{stats?.sales_overview?.sales_rate_pct ?? 0}%</div>
+                  <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                    {stats?.sales_overview?.units_sold || 0} units sold ({stats?.total_orders || 0} orders) • {stats?.active_appointments_count ?? homeAppointments.length} home appointments
+                  </div>
                 </div>
               </div>
 

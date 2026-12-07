@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from ..db.database import get_db
-from ..db.models import Appointment, Doctor
+from ..db.models import Appointment, Doctor, Product, Customer, CustomerNotification, Shop
 
 router = APIRouter(prefix="/api/appointments", tags=["EyeReach Appointments"])
 
@@ -241,8 +241,33 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
     import json
     selected_frames_str = json.dumps(data.selected_frames) if data.selected_frames else None
 
-    # 7. Find Doctor to Assign
-    assigned_doc = db.query(Doctor).filter(Doctor.is_active == True).first()
+    # 7. Resolve Target Shop from selected frames & find Shop's active Doctor/Optometrist
+    target_shop_id = None
+    if data.selected_frames:
+        for fr in data.selected_frames:
+            raw_pid = fr.get("product_id") or fr.get("id")
+            if raw_pid is not None:
+                p_obj = None
+                raw_s = str(raw_pid).strip()
+                if raw_s.isdigit():
+                    p_obj = db.query(Product).filter(Product.id == int(raw_s)).first()
+                if not p_obj:
+                    p_obj = db.query(Product).filter(
+                        (Product.product_id == raw_s) | (Product.product_id == f"CAT-{raw_s}")
+                    ).first()
+                if p_obj and p_obj.shop_id:
+                    target_shop_id = p_obj.shop_id
+                    break
+    if not target_shop_id:
+        first_shop = db.query(Shop).order_by(Shop.id.asc()).first()
+        target_shop_id = first_shop.id if first_shop else 1
+
+    assigned_doc = db.query(Doctor).filter(
+        Doctor.shop_id == target_shop_id,
+        Doctor.is_active == True
+    ).first()
+    if not assigned_doc:
+        assigned_doc = db.query(Doctor).filter(Doctor.is_active == True).first()
     assigned_doc_id = assigned_doc.id if assigned_doc else None
 
     computed_fee = resolve_home_test_fee(data.service_location_zone, data.consultation_fee)
@@ -254,6 +279,7 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
     new_appt = Appointment(
         appointment_id=new_appointment_id,
         appointment_type=norm_type,
+        shop_id=target_shop_id,
         full_name=data.full_name.strip(),
         mobile_number=data.mobile_number.strip(),
         email=data.email.strip().lower(),
@@ -264,6 +290,8 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
         purpose=data.purpose.strip(),
         additional_message=data.additional_message.strip() if data.additional_message else None,
         status="Pending",
+        visit_status="Pending",
+        service_type="vision_test" if not data.selected_frames else "both",
         doctor_id=assigned_doc_id,
         selected_frames_json=selected_frames_str,
         consultation_fee=computed_fee,
@@ -289,6 +317,33 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
     db.refresh(new_appt)
 
     doc_name = new_appt.doctor.name if new_appt.doctor else (assigned_doc.name if assigned_doc else "Assigned Optometrist")
+
+    # Sync PaymentReceipt and CustomerNotification so customer clearly sees Appointment Booked & Home Test Fee
+    try:
+        from .receipts import get_or_create_payment_receipt_for_appointment
+        shop_obj = db.query(Shop).filter(Shop.id == target_shop_id).first()
+        get_or_create_payment_receipt_for_appointment(db, new_appt, shop_obj)
+
+        clean_mob = re.sub(r"\D", "", new_appt.mobile_number or "")[-10:]
+        cust = db.query(Customer).filter(
+            (Customer.mobile.endswith(clean_mob) if clean_mob else False) | (Customer.email == new_appt.email)
+        ).first()
+        if cust:
+            notif = CustomerNotification(
+                customer_id=cust.id,
+                shop_id=target_shop_id,
+                title="Appointment Booked",
+                message=(
+                    f"Home Eye Test Appointment #{new_appt.appointment_id} is booked for {new_appt.appointment_date} at {new_appt.appointment_time}. "
+                    f"Assigned Optometrist: {doc_name}. Home Test Fee: ₹{int(computed_fee)} ({pay_status} - {pay_method}); Trial Frames: ₹0."
+                ),
+                notification_type="appointment",
+                reference_id=new_appt.appointment_id
+            )
+            db.add(notif)
+            db.commit()
+    except Exception:
+        pass
 
     return AppointmentResponse(
         id=new_appt.id,

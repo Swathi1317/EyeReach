@@ -1956,6 +1956,21 @@ export default function CustomerPortal({
                               ? '✗ Declined'
                               : '⏳ Pending Shop Confirmation'}
                     </span>
+                    {appt.payment_status && (
+                      <span style={{
+                        backgroundColor: appt.payment_status === 'Paid' ? '#dcfce7' : '#eff6ff',
+                        color: appt.payment_status === 'Paid' ? '#15803d' : '#1e40af',
+                        fontSize: '0.72rem',
+                        fontWeight: 700,
+                        padding: '2px 9px',
+                        borderRadius: '999px',
+                        border: appt.payment_status === 'Paid' ? '1px solid #bbf7d0' : '1px solid #bfdbfe'
+                      }}>
+                        {appt.payment_status === 'Paid'
+                          ? `✓ Payment Retrieved (₹${appt.consultation_fee || 0})`
+                          : `Fee: ₹${appt.consultation_fee || 0} (${appt.payment_status})`}
+                      </span>
+                    )}
                   </div>
 
                   <div style={{ fontSize: '0.85rem', color: '#475569', lineHeight: 1.45 }}>
