@@ -1,5 +1,5 @@
 fastapi
-uvicorn
+uvicorn[standard]
 pydantic
 pydantic-settings
 mediapipe==0.10.14
@@ -19,3 +19,5 @@ PyJWT
 openpyxl
 requests
 psycopg2-binary
+reportlab
+pillow
