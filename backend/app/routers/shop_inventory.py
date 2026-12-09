@@ -8,10 +8,11 @@ import openpyxl
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, Response
 from pydantic import BaseModel
 from typing import Optional, List
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func
 from ..db.database import get_db
 from ..db.models import Shop, Product, Order, Customer, CustomerFramePick, Appointment, Doctor, FrameView, CustomerNotification, CartItem, CustomerRequirement, LensProduct, PaymentReceipt
+from ..utils.status_history import unpack_status_history, append_status_history
 from .shop_auth import get_current_shop, hash_password
 
 router = APIRouter(prefix="/api/shop", tags=["Shop Inventory & Dashboard"])
@@ -177,9 +178,9 @@ def get_dashboard_stats(current_shop: Shop = Depends(get_current_shop), db: Sess
         sum(float(o.total_amount or 0) for o in active_orders if "paid" not in (o.payment_status or "").lower()),
         2
     )
-    pending_orders_count = sum(1 for o in orders if (o.status or "") in ("Order Placed", "Placed", "Pending"))
+    pending_orders_count = sum(1 for o in orders if (o.status or "") in ("Order Placed", "Placed", "Pending", "Waiting for Store Approval"))
     fulfilled_orders_count = sum(
-        1 for o in orders if (o.status or "") in ("Confirmed", "Preparing Lenses", "Dispatched", "Delivered", "Customer Received", "Ready for Pickup", "Completed")
+        1 for o in orders if (o.status or "") in ("Confirmed", "Order Accepted", "Preparing Lenses", "Preparing Frames", "Ready for Dispatch", "Dispatched", "Out for Delivery", "Delivered", "Customer Received", "Ready for Pickup", "Completed")
     )
     units_sold = sum(int(o.quantity or 1) for o in active_orders)
     prod_lookup = {p.id: p for p in products}
@@ -213,7 +214,7 @@ def get_dashboard_stats(current_shop: Shop = Depends(get_current_shop), db: Sess
     active_appointments_count = len(shop_appts)
     home_visits_count = sum(1 for a in shop_appts if (a.service_type or "both") in ("vision_test", "both"))
     frame_trials_count = sum(1 for a in shop_appts if (a.service_type or "both") in ("frame_trial", "both") or bool(a.selected_frames_json))
-    completed_trials_count = sum(1 for a in shop_appts if (a.visit_status or a.status) == "Completed" and ((a.service_type or "both") in ("frame_trial", "both") or bool(a.selected_frames_json)))
+    completed_trials_count = sum(1 for a in shop_appts if (a.visit_status or a.status) in ("Completed", "Examination Completed") and ((a.service_type or "both") in ("frame_trial", "both") or bool(a.selected_frames_json)))
 
     recent_orders = [
         {
@@ -288,7 +289,7 @@ def get_shop_analytics(current_shop: Shop = Depends(get_current_shop), db: Sessi
 
     total_orders = len(orders)
     completed_orders = sum(1 for o in orders if (o.status or "") in ("Delivered", "Completed", "Customer Received", "Ready for Pickup"))
-    pending_orders = sum(1 for o in orders if (o.status or "") in ("Order Placed", "Placed", "Pending", "Confirmed", "Preparing Lenses", "Dispatched"))
+    pending_orders = sum(1 for o in orders if (o.status or "") in ("Order Placed", "Placed", "Pending", "Waiting for Store Approval", "Confirmed", "Order Accepted", "Preparing Lenses", "Preparing Frames", "Ready for Dispatch", "Dispatched", "Out for Delivery"))
     cancelled_orders = sum(1 for o in orders if (o.status or "") in ("Rejected", "Cancelled"))
 
     total_sales = round(sum(float(o.total_amount or 0) for o in active_orders), 2)
@@ -942,15 +943,42 @@ async def bulk_upload_frames(
 def list_shop_orders(current_shop: Shop = Depends(get_current_shop), db: Session = Depends(get_db)):
     if getattr(current_shop, "_caller_role", None) == "optometrist":
         raise HTTPException(status_code=403, detail="Optometrist accounts are restricted from viewing shop commercial orders.")
-    orders = db.query(Order).filter(Order.shop_id == current_shop.id).order_by(Order.created_at.desc()).all()
-    
+    orders = (
+        db.query(Order)
+        .options(joinedload(Order.product), joinedload(Order.customer))
+        .filter(Order.shop_id == current_shop.id)
+        .order_by(Order.created_at.desc())
+        .all()
+    )
+
+    # Preload CustomerRequirement and Appointment rows for this shop in 2 bulk queries (eliminates N+1 queries)
+    all_reqs = (
+        db.query(CustomerRequirement)
+        .filter(CustomerRequirement.target_shop_id == current_shop.id)
+        .order_by(CustomerRequirement.created_at.desc())
+        .all()
+    )
+    reqs_by_cust = {}
+    for cr in all_reqs:
+        reqs_by_cust.setdefault(cr.customer_id, []).append(cr)
+
+    all_shop_appts = (
+        db.query(Appointment)
+        .filter(Appointment.shop_id == current_shop.id)
+        .order_by(Appointment.created_at.desc())
+        .all()
+    )
+    appts_by_phone = {}
+    appts_by_email = {}
+    for ap in all_shop_appts:
+        if ap.mobile_number and ap.mobile_number not in appts_by_phone:
+            appts_by_phone[ap.mobile_number] = ap
+        if ap.email and ap.email not in appts_by_email:
+            appts_by_email[ap.email] = ap
+
     order_items = []
     for o in orders:
-        # Find any linked CustomerRequirement explicitly for this order's product
-        candidate_reqs = db.query(CustomerRequirement).filter(
-            CustomerRequirement.customer_id == o.customer_id,
-            CustomerRequirement.target_shop_id == current_shop.id
-        ).order_by(CustomerRequirement.created_at.desc()).all()
+        candidate_reqs = reqs_by_cust.get(o.customer_id, [])
 
         req = None
         for cr in candidate_reqs:
@@ -965,11 +993,7 @@ def list_shop_orders(current_shop: Shop = Depends(get_current_shop), db: Session
         if not req and candidate_reqs:
             req = candidate_reqs[0]
 
-        # Find any linked Appointment for this customer and shop
-        appt = db.query(Appointment).filter(
-            Appointment.shop_id == current_shop.id,
-            (Appointment.mobile_number == o.customer_phone) | (Appointment.email == o.customer_email)
-        ).order_by(Appointment.created_at.desc()).first()
+        appt = appts_by_phone.get(o.customer_phone) or appts_by_email.get(o.customer_email)
 
         # Vision test date & time (prioritize order notes specific to this product)
         v_date = None
@@ -1060,6 +1084,7 @@ def list_shop_orders(current_shop: Shop = Depends(get_current_shop), db: Session
         order_items.append({
             "id": o.id,
             "order_number": o.order_number,
+            "customer_id": o.customer_id,
             "customer_name": o.customer_name,
             "customer_phone": o.customer_phone,
             "customer_email": o.customer_email,
@@ -1076,7 +1101,7 @@ def list_shop_orders(current_shop: Shop = Depends(get_current_shop), db: Session
             "quantity": o.quantity,
             "unit_price": o.unit_price,
             "total_amount": o.total_amount,
-            "payment_status": o.payment_status or ("Paid (Online)" if o.status in ["Confirmed", "Preparing Lenses", "Dispatched", "Delivered", "Completed"] else "Pending / Cash on Delivery"),
+            "payment_status": o.payment_status or ("Paid (Online)" if o.status in ["Confirmed", "Order Accepted", "Preparing Lenses", "Preparing Frames", "Ready for Dispatch", "Dispatched", "Out for Delivery", "Delivered", "Completed"] else "Pending / Cash on Delivery"),
             "payment_method": o.payment_method or "Cash on Delivery",
             "transaction_id": o.transaction_id,
             "status": o.status,
@@ -1093,6 +1118,8 @@ def list_shop_orders(current_shop: Shop = Depends(get_current_shop), db: Session
             "glasses_purpose": purpose,
             "customer_notes": extra_notes,
             "notes": o.notes,
+            "is_direct_purchase": (not bool(is_vt_req)) and (not bool(o.is_home_trial)),
+            "status_history": unpack_status_history(o.status_history_json),
             "created_at": o.created_at.strftime("%d %b %Y, %I:%M %p") if o.created_at else ""
         })
 
@@ -1106,8 +1133,27 @@ def update_order_status(id: int, req: OrderStatusUpdate, current_shop: Shop = De
     if not order:
         raise HTTPException(status_code=404, detail="Order not found.")
     prev_status = (order.status or "").lower()
-    next_status = req.status
+    raw_status = (req.status or "").strip()
+    stage_map = {
+        "confirmed": "Order Accepted",
+        "order accepted": "Order Accepted",
+        "accepted": "Order Accepted",
+        "preparing lenses": "Preparing Frames",
+        "preparing frames": "Preparing Frames",
+        "preparing": "Preparing Frames",
+        "ready for dispatch": "Ready for Dispatch",
+        "dispatched": "Dispatched",
+        "shipped": "Dispatched",
+        "out for delivery": "Out for Delivery",
+        "delivered": "Delivered",
+        "completed": "Delivered",
+        "received": "Delivered",
+        "rejected": "Rejected",
+        "cancelled": "Cancelled",
+    }
+    next_status = stage_map.get(raw_status.lower(), raw_status)
     order.status = next_status
+    order.status_history_json = append_status_history(order.status_history_json, next_status)
     if req.rejection_reason:
         order.rejection_reason = req.rejection_reason.strip()
 
@@ -1119,16 +1165,21 @@ def update_order_status(id: int, req: OrderStatusUpdate, current_shop: Shop = De
 
     # Automatically notify customer of order progression
     if order.customer_id:
+        ns_lower = next_status.lower()
         status_msg = f"Your order #{order.order_number} for '{order.product_name}' status updated to '{order.status}'."
-        if req.status.lower() == "rejected" and req.rejection_reason:
+        if ns_lower == "rejected" and req.rejection_reason:
             status_msg = f"Your order #{order.order_number} was rejected by {current_shop.shop_name}. Reason: {req.rejection_reason}."
-        elif req.status.lower() == "confirmed":
-            status_msg = f"Your order #{order.order_number} for '{order.product_name}' has been confirmed by {current_shop.shop_name} and is queued for frame preparation."
-        elif req.status.lower() in ["preparing lenses", "preparing"]:
-            status_msg = f"The optical workshop at {current_shop.shop_name} has begun custom lens & frame preparation for order #{order.order_number}."
-        elif req.status.lower() == "dispatched":
-            status_msg = f"Order #{order.order_number} has been dispatched by {current_shop.shop_name} and is on its way to your address!"
-        elif req.status.lower() == "delivered":
+        elif ns_lower in ("confirmed", "order accepted"):
+            status_msg = f"Your order #{order.order_number} for '{order.product_name}' has been accepted by {current_shop.shop_name} and is queued for frame preparation."
+        elif ns_lower in ("preparing lenses", "preparing frames", "preparing"):
+            status_msg = f"The optical workshop at {current_shop.shop_name} has begun preparing frames & lenses for order #{order.order_number}."
+        elif ns_lower == "ready for dispatch":
+            status_msg = f"Order #{order.order_number} is quality-checked and Ready for Dispatch from {current_shop.shop_name}."
+        elif ns_lower == "dispatched":
+            status_msg = f"Order #{order.order_number} has been dispatched by {current_shop.shop_name} and is on its way!"
+        elif ns_lower == "out for delivery":
+            status_msg = f"Order #{order.order_number} is Out for Delivery today to your address!"
+        elif ns_lower == "delivered":
             status_msg = f"Order #{order.order_number} has been delivered to your address. Thank you for choosing {current_shop.shop_name}!"
 
         notif = CustomerNotification(
@@ -1146,7 +1197,8 @@ def update_order_status(id: int, req: OrderStatusUpdate, current_shop: Shop = De
         "status": "success",
         "message": f"Order status updated to '{order.status}'.",
         "order_status": order.status,
-        "rejection_reason": order.rejection_reason
+        "rejection_reason": order.rejection_reason,
+        "status_history": unpack_status_history(order.status_history_json)
     }
 
 @router.get("/customers")
@@ -1475,6 +1527,8 @@ def list_shop_home_appointments(current_shop: Shop = Depends(get_current_shop), 
         results.append({
             "id": a.id,
             "appointment_id": a.appointment_id,
+            "customer_id": a.customer_id,
+            "shop_id": a.shop_id,
             "full_name": a.full_name,
             "mobile_number": a.mobile_number,
             "email": a.email,
@@ -1485,6 +1539,10 @@ def list_shop_home_appointments(current_shop: Shop = Depends(get_current_shop), 
             "service_type": a.service_type,
             "additional_message": a.additional_message,
             "status": a.status,
+            "visit_status": a.visit_status or a.status,
+            "payment_status": a.payment_status or "Pending",
+            "consultation_fee": float(a.consultation_fee if a.consultation_fee is not None else 299.0),
+            "status_history": unpack_status_history(a.status_history_json, a.visit_status or a.status, a.created_at),
             "has_prescription": a.has_prescription,
             "prescription_file": a.prescription_file,
             "prescription_data": rx_data,
@@ -1600,7 +1658,31 @@ class HomeTrialFinalFrameUpdate(BaseModel):
     final_selected_frame_id: str
     frame_name: Optional[str] = None
 
-def helper_enrich_frame(f_dict_or_id, db: Session):
+def _build_product_lookup_maps(db: Session):
+    """Preload product lookup maps by numeric id and product_id code to eliminate N+1 frame queries."""
+    all_prods = db.query(Product).all()
+    by_id = {p.id: p for p in all_prods}
+    by_code = {str(p.product_id): p for p in all_prods if p.product_id}
+    return by_id, by_code
+
+
+def _build_customer_lookup_maps(db: Session):
+    """Preload customer lookup maps by id, last-10 phone digits, and lowercase email."""
+    all_custs = db.query(Customer).all()
+    by_id = {c.id: c for c in all_custs}
+    by_mob10 = {}
+    by_email = {}
+    for c in all_custs:
+        m = re.sub(r"\D", "", c.mobile or "")[-10:]
+        if m and m not in by_mob10:
+            by_mob10[m] = c
+        em = (c.email or "").strip().lower()
+        if em and em not in by_email:
+            by_email[em] = c
+    return by_id, by_mob10, by_email
+
+
+def helper_enrich_frame(f_dict_or_id, db: Session, prod_by_id: dict = None, prod_by_code: dict = None):
     pid = None
     fallback_name = "Optical Frame"
     fallback_brand = "EyeReach"
@@ -1630,11 +1712,18 @@ def helper_enrich_frame(f_dict_or_id, db: Session):
 
     prod = None
     if pid is not None:
-        query = db.query(Product)
-        if str(pid).isdigit():
-            prod = query.filter((Product.id == int(pid)) | (Product.product_id == str(pid))).first()
+        pid_str = str(pid).strip()
+        if prod_by_id is not None and prod_by_code is not None:
+            if pid_str.isdigit():
+                prod = prod_by_id.get(int(pid_str)) or prod_by_code.get(pid_str)
+            else:
+                prod = prod_by_code.get(pid_str)
         else:
-            prod = query.filter(Product.product_id == str(pid)).first()
+            query = db.query(Product)
+            if pid_str.isdigit():
+                prod = query.filter((Product.id == int(pid_str)) | (Product.product_id == pid_str)).first()
+            else:
+                prod = query.filter(Product.product_id == pid_str).first()
 
     if prod:
         dims = f"{int(prod.lens_width_mm or 50)}-{int(prod.bridge_width_mm or 18)}-{int(prod.temple_length_mm or 140)} mm" if prod.lens_width_mm else (prod.size or "Standard (50-18-140 mm)")
@@ -1680,15 +1769,21 @@ def list_shop_home_trials(current_shop: Shop = Depends(get_current_shop), db: Se
     Receive and view customer home trial requests with up to 10 selected frames, customer preferences (wishlist, cart), address, requested date/time.
     Optometrists can view only their assigned home trials.
     """
-    query = db.query(Appointment).filter(
-        (Appointment.shop_id == current_shop.id) | (Appointment.shop_id == None if current_shop.id == 1 else False),
-        Appointment.appointment_type == "home_testing"
+    query = (
+        db.query(Appointment)
+        .options(joinedload(Appointment.doctor), joinedload(Appointment.shop))
+        .filter(
+            (Appointment.shop_id == current_shop.id) | (Appointment.shop_id == None if current_shop.id == 1 else False),
+            Appointment.appointment_type == "home_testing"
+        )
     )
     if getattr(current_shop, "_caller_role", None) == "optometrist":
         opt_id = getattr(current_shop, "_optometrist_id", None)
         query = query.filter(Appointment.doctor_id == opt_id)
 
     appts = query.order_by(Appointment.id.desc()).all()
+    prod_by_id, prod_by_code = _build_product_lookup_maps(db)
+    cust_by_id, cust_by_mob10, cust_by_email = _build_customer_lookup_maps(db)
 
     results = []
     for a in appts:
@@ -1698,35 +1793,25 @@ def list_shop_home_trials(current_shop: Shop = Depends(get_current_shop), db: Se
                 raw_frames = json.loads(a.selected_frames_json)
             except Exception:
                 raw_frames = []
-        
+
         # Include if has frames or service_type relates to trial
         if raw_frames or a.service_type in ["frame_trial", "both", None]:
-            clean_mob = a.mobile_number[-10:] if a.mobile_number else ""
-            cust = db.query(Customer).filter((Customer.mobile.endswith(clean_mob)) | (Customer.email == a.email)).first()
-            
-            selected_frames = [helper_enrich_frame(f, db) for f in raw_frames]
+            clean_mob = re.sub(r"\D", "", a.mobile_number or "")[-10:]
+            cust = (
+                cust_by_id.get(a.customer_id)
+                or (cust_by_mob10.get(clean_mob) if clean_mob else None)
+                or cust_by_email.get((a.email or "").strip().lower())
+            )
+            selected_frames = [helper_enrich_frame(f, db, prod_by_id, prod_by_code) for f in raw_frames]
             wishlist_frames = []
             cart_frames = []
-            if cust:
-                for p in db.query(CustomerFramePick).filter(CustomerFramePick.customer_id == cust.id).order_by(CustomerFramePick.id.desc()).all():
-                    wishlist_frames.append(helper_enrich_frame({
-                        "product_id": p.product_id,
-                        "name": p.name,
-                        "brand": p.brand,
-                        "front_image": p.front_image,
-                        "color": p.color,
-                        "material": p.material,
-                        "price": p.price
-                    }, db))
-                for ci in db.query(CartItem).filter(CartItem.customer_id == cust.id).order_by(CartItem.id.desc()).all():
-                    cf = helper_enrich_frame(ci.product_id, db)
-                    cf["quantity"] = ci.quantity
-                    cf["selected_for_trial"] = ci.selected_for_trial
-                    cart_frames.append(cf)
 
             results.append({
                 "id": a.id,
                 "appointment_id": a.appointment_id,
+                "customer_id": a.customer_id or (cust.id if cust else None),
+                "shop_id": a.shop_id,
+                "shop_name": a.shop.shop_name if a.shop else current_shop.shop_name,
                 "service_type": a.service_type or "frame_trial",
                 "customer_name": a.full_name,
                 "customer_phone": a.mobile_number,
@@ -1738,6 +1823,8 @@ def list_shop_home_trials(current_shop: Shop = Depends(get_current_shop), db: Se
                 "additional_message": a.additional_message,
                 "visit_status": a.visit_status or a.status,
                 "status": a.status,
+                "payment_status": a.payment_status or "Pending",
+                "consultation_fee": float(a.consultation_fee if a.consultation_fee is not None else 0.0),
                 "doctor_id": a.doctor_id,
                 "doctor_name": a.doctor.name if a.doctor else "Unassigned",
                 "rejection_reason": a.rejection_reason,
@@ -1746,6 +1833,7 @@ def list_shop_home_trials(current_shop: Shop = Depends(get_current_shop), db: Se
                 "selected_frames_count": len(selected_frames),
                 "wishlist_frames": wishlist_frames,
                 "cart_frames": cart_frames,
+                "status_history": unpack_status_history(a.status_history_json),
                 "created_at": a.created_at.strftime("%d %b %Y, %I:%M %p") if a.created_at else ""
             })
     return results
@@ -1808,6 +1896,110 @@ def get_home_trial_customer_preferences(id: int, current_shop: Shop = Depends(ge
         }
     }
 
+def _find_customer_for_appt(db: Session, appt: Appointment) -> Optional[Customer]:
+    """Resolve linked customer account by customer_id, mobile suffix, or email."""
+    if appt.customer_id:
+        cust = db.query(Customer).filter(Customer.id == appt.customer_id).first()
+        if cust:
+            return cust
+    clean_mob = re.sub(r"\D", "", appt.mobile_number or "")[-10:]
+    return db.query(Customer).filter(
+        (Customer.mobile.endswith(clean_mob) if clean_mob else False) |
+        (Customer.email == appt.email)
+    ).first()
+
+
+def _apply_appointment_stage(
+    db: Session,
+    appt: Appointment,
+    raw_status: str,
+    current_shop: Shop,
+    rejection_reason: Optional[str] = None,
+    notes: Optional[str] = None,
+    notif_type: str = "vision_test"
+):
+    """Apply canonical 10-stage status transition, receipt sync, and customer notification."""
+    raw_st = (raw_status or "").strip()
+    st_low = raw_st.lower()
+
+    if st_low == "shop accepted":
+        appt.visit_status = "Shop Accepted"
+        appt.status = "Shop Accepted"
+        appt.status_history_json = append_status_history(appt.status_history_json, "Shop Accepted")
+    elif st_low in ["optometrist assigned", "pending optometrist approval", "pending review"]:
+        appt.visit_status = "Pending Optometrist Approval"
+        appt.status = "Pending"
+        appt.status_history_json = append_status_history(appt.status_history_json, "Optometrist Assigned", "Pending Optometrist Approval")
+    elif st_low in ["approved", "accepted", "scheduled", "appointment accepted", "appointment confirmed", "confirmed"]:
+        appt.visit_status = "Appointment Confirmed"
+        appt.status = "Confirmed"
+        appt.status_history_json = append_status_history(appt.status_history_json, "Appointment Accepted", "Appointment Confirmed")
+    elif st_low in ["on the way", "optometrist on the way", "dispatched"]:
+        appt.visit_status = "Optometrist On the Way"
+        appt.status = "Confirmed"
+        appt.status_history_json = append_status_history(appt.status_history_json, "Optometrist On the Way")
+    elif st_low in ["trial in progress", "in progress", "examination in progress", "final frame selected"]:
+        appt.visit_status = "Examination in Progress" if ("in progress" in st_low or "exam" in st_low) else raw_st
+        appt.status = "In Progress"
+        appt.status_history_json = append_status_history(appt.status_history_json, "Examination in Progress")
+    elif st_low in ["completed", "examination completed"]:
+        appt.visit_status = "Examination Completed"
+        appt.status = "Completed"
+        appt.status_history_json = append_status_history(appt.status_history_json, "Examination Completed")
+    elif st_low == "rejected":
+        appt.visit_status = "Rejected"
+        appt.status = "Rejected"
+        appt.status_history_json = append_status_history(appt.status_history_json, "Rejected")
+    elif st_low == "cancelled":
+        appt.visit_status = "Cancelled"
+        appt.status = "Cancelled"
+        appt.status_history_json = append_status_history(appt.status_history_json, "Cancelled")
+    else:
+        appt.visit_status = raw_st
+        if st_low in ["rescheduled"]:
+            appt.status = "Rescheduled"
+            appt.status_history_json = append_status_history(appt.status_history_json, "Rescheduled")
+
+    if notes:
+        appt.doctor_notes = notes
+    if rejection_reason:
+        appt.rejection_reason = rejection_reason.strip()
+
+    receipt = None
+    if appt.status in ["Confirmed", "Completed", "Scheduled", "In Progress"] or st_low in ["approved", "accepted", "scheduled", "appointment accepted", "appointment confirmed", "confirmed", "on the way", "optometrist on the way"]:
+        from .receipts import get_or_create_appointment_receipt
+        receipt = get_or_create_appointment_receipt(db, appt, current_shop)
+
+    cust = _find_customer_for_appt(db, appt)
+    if cust:
+        service_label = "home frame trial" if notif_type == "home_trial" else "home eye test appointment"
+        msg = f"Your {service_label} #{appt.appointment_id} status has been updated to '{appt.visit_status}' by {current_shop.shop_name}."
+        if st_low == "shop accepted":
+            msg = f"{current_shop.shop_name} has accepted your {service_label} request (#{appt.appointment_id}) and will assign an optometrist shortly."
+        elif st_low == "rejected" and appt.rejection_reason:
+            msg = f"Your {service_label} #{appt.appointment_id} was declined by {current_shop.shop_name}. Reason: {appt.rejection_reason}."
+        elif st_low in ["approved", "accepted", "appointment accepted", "appointment confirmed", "confirmed", "scheduled"]:
+            msg = f"Your {service_label} #{appt.appointment_id} for {appt.appointment_date} at {appt.appointment_time} has been approved & confirmed by {current_shop.shop_name}."
+        elif st_low in ["on the way", "optometrist on the way", "dispatched"]:
+            msg = f"Your optometrist from {current_shop.shop_name} is now on the way to your address for #{appt.appointment_id}."
+        elif st_low in ["in progress", "examination in progress", "trial in progress"]:
+            msg = f"Your doorstep {service_label} (#{appt.appointment_id}) is currently in progress."
+        elif st_low in ["completed", "examination completed"]:
+            msg = f"Your doorstep {service_label} (#{appt.appointment_id}) is completed! View findings and details in your Customer Portal."
+        if receipt:
+            msg += f" Confirmation Receipt: {receipt.receipt_number}."
+
+        db.add(CustomerNotification(
+            customer_id=cust.id,
+            shop_id=current_shop.id,
+            title=f"Appointment: {appt.visit_status}",
+            message=msg,
+            notification_type=notif_type,
+            reference_id=appt.appointment_id
+        ))
+    return receipt
+
+
 @router.put("/home-trials/{id}/status")
 def update_home_trial_status(
     id: int,
@@ -1824,55 +2016,20 @@ def update_home_trial_status(
     if not appt:
         raise HTTPException(status_code=404, detail="Home trial appointment request not found.")
 
-    appt.visit_status = req.status
-    st_low = req.status.strip().lower()
-    if st_low in ["accepted", "scheduled", "dispatched", "trial in progress", "in progress", "final frame selected"]:
-        appt.status = "Confirmed"
-    elif st_low == "completed":
-        appt.status = "Completed"
-    elif st_low == "rejected":
-        appt.status = "Rejected"
-    elif st_low == "cancelled":
-        appt.status = "Cancelled"
-
-    if req.rejection_reason:
-        appt.rejection_reason = req.rejection_reason.strip()
-
-    # Generate or sync appointment confirmation receipt if confirmed/accepted
-    receipt = None
-    if appt.status in ["Confirmed", "Completed"] or req.status.lower() in ["accepted", "scheduled"]:
-        from .receipts import get_or_create_appointment_receipt
-        receipt = get_or_create_appointment_receipt(db, appt, current_shop)
-
-    # Find customer to notify
-    clean_mob = appt.mobile_number[-10:] if appt.mobile_number else ""
-    cust = db.query(Customer).filter((Customer.mobile.endswith(clean_mob)) | (Customer.email == appt.email)).first()
-    if cust:
-        notif_msg = f"Your Home Frame Trial request ({appt.appointment_id}) has been updated to '{req.status}' by {current_shop.shop_name}."
-        if req.status.lower() == "rejected" and req.rejection_reason:
-            notif_msg = f"Your Home Frame Trial request ({appt.appointment_id}) was rejected by {current_shop.shop_name}. Reason: {req.rejection_reason}."
-        elif req.status.lower() == "accepted":
-            notif_msg = f"Your Home Frame Trial for {appt.appointment_date} at {appt.appointment_time} has been Accepted by {current_shop.shop_name}."
-        if receipt:
-            notif_msg += f" Confirmation Receipt: {receipt.receipt_number}. You can view and download your receipt in your Customer Dashboard."
-
-        notif = CustomerNotification(
-            customer_id=cust.id,
-            shop_id=current_shop.id,
-            title=f"Home Trial {req.status}",
-            message=notif_msg,
-            notification_type="home_trial",
-            reference_id=appt.appointment_id
-        )
-        db.add(notif)
-
+    receipt = _apply_appointment_stage(
+        db, appt, req.status, current_shop,
+        rejection_reason=req.rejection_reason,
+        notif_type="home_trial"
+    )
     db.commit()
     return {
         "status": "success",
-        "message": f"Home trial status updated to '{req.status}'.",
+        "message": f"Home trial status updated to '{appt.visit_status}'.",
         "visit_status": appt.visit_status,
+        "appointment_status": appt.status,
         "receipt_number": receipt.receipt_number if receipt else None,
-        "rejection_reason": appt.rejection_reason
+        "rejection_reason": appt.rejection_reason,
+        "status_history": unpack_status_history(appt.status_history_json, appt.visit_status or appt.status, appt.created_at)
     }
 
 @router.put("/home-trials/{id}/final-frame")
@@ -1940,22 +2097,20 @@ def assign_home_trial_optometrist(
         raise HTTPException(status_code=404, detail="Optometrist not found or not affiliated with your optical store.")
 
     appt.doctor_id = doc.id
-    if appt.visit_status in ["Requested", "Pending"]:
-        appt.visit_status = "Scheduled"
-
-    # Sync appointment receipt with optometrist
-    from .receipts import get_or_create_appointment_receipt
-    receipt = get_or_create_appointment_receipt(db, appt, current_shop)
+    if appt.visit_status in ["Requested", "Pending", "Pending Store Review", "Pending Shop Confirmation", "Shop Accepted", None]:
+        appt.visit_status = "Pending Optometrist Approval"
+        if not appt.status:
+            appt.status = "Pending"
+    appt.status_history_json = append_status_history(appt.status_history_json, "Optometrist Assigned", "Pending Optometrist Approval")
 
     # Send customer notification
-    clean_mob = appt.mobile_number[-10:] if appt.mobile_number else ""
-    cust = db.query(Customer).filter((Customer.mobile.endswith(clean_mob)) | (Customer.email == appt.email)).first()
+    cust = _find_customer_for_appt(db, appt)
     if cust:
         notif = CustomerNotification(
             customer_id=cust.id,
             shop_id=current_shop.id,
-            title="Optometrist Assigned for Home Trial",
-            message=f"Optometrist {doc.name} from {current_shop.shop_name} has been assigned for your home frame trial on {appt.appointment_date} at {appt.appointment_time}.",
+            title="Optometrist Assigned for Review",
+            message=f"Optometrist {doc.name} from {current_shop.shop_name} has been assigned to review your home frame trial ({appt.appointment_id}) for {appt.appointment_date} at {appt.appointment_time}.",
             notification_type="home_trial",
             reference_id=appt.appointment_id
         )
@@ -1964,10 +2119,11 @@ def assign_home_trial_optometrist(
     db.commit()
     return {
         "status": "success",
-        "message": f"Optometrist {doc.name} assigned to home trial {appt.appointment_id}.",
+        "message": f"Optometrist {doc.name} assigned to review home trial {appt.appointment_id}.",
         "doctor_name": doc.name,
         "doctor_id": doc.id,
-        "visit_status": appt.visit_status
+        "visit_status": appt.visit_status,
+        "status_history": unpack_status_history(appt.status_history_json, appt.visit_status or appt.status, appt.created_at)
     }
 
 # ----------------- VISION TEST & IN-SHOP OPTOMETRIST MANAGEMENT -----------------
@@ -2089,57 +2245,94 @@ def update_optometrist(
     }
 
 @router.get("/vision-tests")
-def list_shop_vision_tests(current_shop: Shop = Depends(get_current_shop), db: Session = Depends(get_db)):
+def list_shop_vision_tests(
+    doctor_id: Optional[int] = Query(None),
+    current_shop: Shop = Depends(get_current_shop),
+    db: Session = Depends(get_db)
+):
     """
-    List vision test appointment requests for this optical store.
-    Shows whether customer entered existing prescription vs requested in-person exam.
-    Optometrists can view only their assigned vision tests.
+    Unified Optometry Queue for Optical Store Portal:
+    Lists Service A (Vision Test) and Service B (Home Frame Trial) appointments for clinical review,
+    optometrist assignment, approval, and examination completion.
     """
-    query = db.query(Appointment).filter(
-        (Appointment.shop_id == current_shop.id) | ((Appointment.shop_id == None) if current_shop.id == 1 else False),
-        Appointment.appointment_type == "home_testing"
+    query = (
+        db.query(Appointment)
+        .options(joinedload(Appointment.doctor), joinedload(Appointment.shop))
+        .filter(
+            (Appointment.shop_id == current_shop.id) | ((Appointment.shop_id == None) if current_shop.id == 1 else False),
+            Appointment.appointment_type == "home_testing"
+        )
     )
     if getattr(current_shop, "_caller_role", None) == "optometrist":
         opt_id = getattr(current_shop, "_optometrist_id", None)
         query = query.filter(Appointment.doctor_id == opt_id)
+    elif doctor_id is not None:
+        query = query.filter(Appointment.doctor_id == doctor_id)
 
     appts = query.order_by(Appointment.id.desc()).all()
+    prod_by_id, prod_by_code = _build_product_lookup_maps(db)
+    cust_by_id, cust_by_mob10, cust_by_email = _build_customer_lookup_maps(db)
 
     results = []
     for a in appts:
-        if a.service_type in ["vision_test", "both", None] or a.has_prescription or a.doctor_id:
-            rx = None
-            if a.prescription_data_json:
-                try:
-                    rx = json.loads(a.prescription_data_json)
-                except Exception:
-                    rx = None
-            results.append({
-                "id": a.id,
-                "appointment_id": a.appointment_id,
-                "service_type": a.service_type or "vision_test",
-                "customer_name": a.full_name,
-                "customer_phone": a.mobile_number,
-                "customer_email": a.email,
-                "customer_address": a.home_address,
-                "appointment_date": a.appointment_date,
-                "appointment_time": a.appointment_time,
-                "purpose": a.purpose,
-                "additional_message": a.additional_message,
-                "visit_status": a.visit_status or a.status,
-                "status": a.status,
-                "has_prescription": a.has_prescription,
-                "prescription_file": a.prescription_file,
-                "prescription_data": rx,
-                "doctor_id": a.doctor_id,
-                "doctor_name": a.doctor.name if a.doctor else "Unassigned",
-                "doctor_notes": a.doctor_notes,
-                "rejection_reason": a.rejection_reason,
-                "consultation_fee": float(a.consultation_fee if a.consultation_fee is not None else 299.0),
-                "payment_method": a.payment_method or "Cash / UPI on Visit",
-                "payment_status": a.payment_status or "Pending",
-                "created_at": a.created_at.strftime("%d %b %Y, %I:%M %p") if a.created_at else ""
-            })
+        rx = None
+        if a.prescription_data_json:
+            try:
+                rx = json.loads(a.prescription_data_json)
+            except Exception:
+                rx = None
+        raw_frames = []
+        if a.selected_frames_json:
+            try:
+                parsed_f = json.loads(a.selected_frames_json)
+                if isinstance(parsed_f, list):
+                    raw_frames = parsed_f
+            except Exception:
+                raw_frames = []
+        enriched_frames = [helper_enrich_frame(f, db, prod_by_id, prod_by_code) for f in raw_frames]
+
+        clean_mob = re.sub(r"\D", "", a.mobile_number or "")[-10:]
+        cust_obj = (
+            cust_by_id.get(a.customer_id)
+            or (cust_by_mob10.get(clean_mob) if clean_mob else None)
+            or cust_by_email.get((a.email or "").strip().lower())
+        )
+        results.append({
+            "id": a.id,
+            "appointment_id": a.appointment_id,
+            "customer_id": a.customer_id or (cust_obj.id if cust_obj else None),
+            "shop_id": a.shop_id,
+            "shop_name": a.shop.shop_name if a.shop else current_shop.shop_name,
+            "service_type": a.service_type or ("both" if enriched_frames else "vision_test"),
+            "customer_name": a.full_name,
+            "customer_phone": a.mobile_number,
+            "customer_email": a.email,
+            "customer_address": a.home_address,
+            "appointment_date": a.appointment_date,
+            "appointment_time": a.appointment_time,
+            "purpose": a.purpose,
+            "additional_message": a.additional_message,
+            "visit_status": a.visit_status or a.status,
+            "status": a.status,
+            "has_prescription": a.has_prescription,
+            "prescription_file": a.prescription_file,
+            "prescription_data": rx,
+            "selected_frames": enriched_frames,
+            "face_shape": a.face_shape,
+            "ipd_mm": a.ipd_mm,
+            "eye_shape": a.eye_shape,
+            "face_width_mm": a.face_width_mm,
+            "face_analysis_summary": a.face_analysis_summary,
+            "doctor_id": a.doctor_id,
+            "doctor_name": a.doctor.name if a.doctor else "Unassigned",
+            "doctor_notes": a.doctor_notes,
+            "rejection_reason": a.rejection_reason,
+            "consultation_fee": float(a.consultation_fee if a.consultation_fee is not None else 299.0),
+            "payment_method": a.payment_method or "Cash / UPI on Visit",
+            "payment_status": a.payment_status or "Pending",
+            "status_history": unpack_status_history(a.status_history_json),
+            "created_at": a.created_at.strftime("%d %b %Y, %I:%M %p") if a.created_at else ""
+        })
     return results
 
 @router.put("/vision-tests/{id}/assign")
@@ -2158,28 +2351,30 @@ def assign_vision_test_optometrist(
         appt_query = appt_query.filter(Appointment.shop_id == current_shop.id)
     appt = appt_query.first()
     if not appt:
-        raise HTTPException(status_code=404, detail="Vision test appointment not found.")
+        raise HTTPException(status_code=404, detail="Appointment not found.")
 
-    doc = db.query(Doctor).filter(Doctor.id == req.doctor_id, Doctor.is_active == True).first()
+    doc = db.query(Doctor).filter(
+        Doctor.id == req.doctor_id,
+        (Doctor.shop_id == current_shop.id) | ((Doctor.shop_id == None) if current_shop.id == 1 else False),
+        Doctor.is_active == True
+    ).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Optometrist not found or inactive.")
 
     appt.doctor_id = doc.id
-    appt.visit_status = "Scheduled"
-    appt.status = "Confirmed"
+    if (appt.status or "Pending") in ("Pending", "Shop Accepted"):
+        appt.visit_status = "Pending Optometrist Approval"
+    else:
+        appt.visit_status = "Appointment Confirmed"
+    appt.status_history_json = append_status_history(appt.status_history_json, "Optometrist Assigned", "Pending Optometrist Approval")
 
-    # Sync appointment confirmation receipt
-    from .receipts import get_or_create_appointment_receipt
-    receipt = get_or_create_appointment_receipt(db, appt, current_shop)
-
-    clean_mob = appt.mobile_number[-10:] if appt.mobile_number else ""
-    cust = db.query(Customer).filter((Customer.mobile.endswith(clean_mob)) | (Customer.email == appt.email)).first()
+    cust = _find_customer_for_appt(db, appt)
     if cust:
         notif = CustomerNotification(
             customer_id=cust.id,
             shop_id=current_shop.id,
-            title="Optometrist Assigned",
-            message=f"Optometrist {doc.name} from {current_shop.shop_name} has been assigned for your vision exam on {appt.appointment_date} at {appt.appointment_time}.",
+            title="Optometrist Assigned for Review",
+            message=f"Optometrist {doc.name} from {current_shop.shop_name} has been assigned to review your appointment ({appt.appointment_id}) for {appt.appointment_date} at {appt.appointment_time}.",
             notification_type="vision_test",
             reference_id=appt.appointment_id
         )
@@ -2188,10 +2383,12 @@ def assign_vision_test_optometrist(
     db.commit()
     return {
         "status": "success",
-        "message": f"Optometrist {doc.name} assigned to appointment {appt.appointment_id}.",
+        "message": f"Optometrist {doc.name} assigned to appointment {appt.appointment_id} (Pending Optometrist Approval).",
         "doctor_id": doc.id,
         "doctor_name": doc.name,
-        "visit_status": appt.visit_status
+        "visit_status": appt.visit_status,
+        "appointment_status": appt.status,
+        "status_history": unpack_status_history(appt.status_history_json)
     }
 
 @router.post("/vision-tests/{id}/record-prescription")
@@ -2239,8 +2436,9 @@ def record_confirmed_prescription(
 
     appt.prescription_data_json = json.dumps(rx_payload)
     appt.has_prescription = True
-    appt.visit_status = "Completed"
+    appt.visit_status = "Examination Completed"
     appt.status = "Completed"
+    appt.status_history_json = append_status_history(appt.status_history_json, "Examination in Progress", "Examination Completed")
     if req.notes:
         appt.doctor_notes = req.notes
 
@@ -2262,7 +2460,8 @@ def record_confirmed_prescription(
         "status": "success",
         "message": f"Confirmed prescription recorded successfully by {doc_name}.",
         "prescription": rx_payload,
-        "visit_status": appt.visit_status
+        "visit_status": appt.visit_status,
+        "status_history": unpack_status_history(appt.status_history_json)
     }
 
 class VisionTestStatusUpdateRequest(BaseModel):
@@ -2290,55 +2489,20 @@ def update_vision_test_status(
     if not appt:
         raise HTTPException(status_code=404, detail="Vision test appointment not found.")
 
-    appt.visit_status = req.status
-    if req.status in ["Approved", "Accepted"]:
-        appt.status = "Confirmed"
-    elif req.status in ["Rejected"]:
-        appt.status = "Rejected"
-        if req.rejection_reason:
-            appt.rejection_reason = req.rejection_reason.strip()
-    elif req.status in ["Completed", "Cancelled", "Confirmed", "In Progress", "Rescheduled"]:
-        appt.status = req.status
-
-    if req.notes:
-        appt.doctor_notes = req.notes
-    if req.rejection_reason:
-        appt.rejection_reason = req.rejection_reason.strip()
-
-    # Generate or sync appointment confirmation receipt if confirmed/approved/scheduled
-    receipt = None
-    if appt.status in ["Confirmed", "Completed", "Scheduled", "In Progress"] or req.status in ["Approved", "Accepted", "Scheduled"]:
-        from .receipts import get_or_create_appointment_receipt
-        receipt = get_or_create_appointment_receipt(db, appt, current_shop)
-
-    clean_mob = appt.mobile_number[-10:] if appt.mobile_number else ""
-    cust = db.query(Customer).filter((Customer.mobile.endswith(clean_mob)) | (Customer.email == appt.email)).first()
-    if cust:
-        msg = f"Your home vision test appointment #{appt.appointment_id} status has been updated to '{req.status}'."
-        if req.status == "Rejected" and appt.rejection_reason:
-            msg = f"Your home vision test appointment #{appt.appointment_id} was declined by {current_shop.shop_name}. Reason: {appt.rejection_reason}."
-        elif req.status in ["Approved", "Accepted"]:
-            msg = f"Your home vision test appointment #{appt.appointment_id} for {appt.appointment_date} at {appt.appointment_time} has been approved by {current_shop.shop_name}."
-        if receipt:
-            msg += f" Confirmation Receipt: {receipt.receipt_number}. You can view and download your confirmation receipt in your Customer Dashboard."
-
-        notif = CustomerNotification(
-            customer_id=cust.id,
-            shop_id=current_shop.id,
-            title=f"Vision Test: {req.status}",
-            message=msg,
-            notification_type="vision_test",
-            reference_id=appt.appointment_id
-        )
-        db.add(notif)
-
+    receipt = _apply_appointment_stage(
+        db, appt, req.status, current_shop,
+        rejection_reason=req.rejection_reason,
+        notes=req.notes,
+        notif_type="vision_test"
+    )
     db.commit()
     return {
         "status": "success",
-        "message": f"Vision test appointment #{appt.appointment_id} status updated to '{req.status}'.",
+        "message": f"Vision test appointment #{appt.appointment_id} status updated to '{appt.visit_status}'.",
         "appointment_id": appt.appointment_id,
         "receipt_number": receipt.receipt_number if receipt else None,
         "visit_status": appt.visit_status,
         "status": appt.status,
-        "rejection_reason": appt.rejection_reason
+        "rejection_reason": appt.rejection_reason,
+        "status_history": unpack_status_history(appt.status_history_json, appt.visit_status or appt.status, appt.created_at)
     }

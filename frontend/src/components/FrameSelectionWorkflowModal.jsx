@@ -227,6 +227,65 @@ export default function FrameSelectionWorkflowModal({
     }
   };
 
+  // OPTION A: Direct Frame Purchase without an eye test (Skip Questionnaire -> Add to Cart)
+  const handleDirectPurchaseSkipEyeTest = async () => {
+    if (!selectedFrames || selectedFrames.length === 0) return;
+    setIsSubmitting(true);
+    setSubmitError(null);
+
+    try {
+      const token = localStorage.getItem('smartframe_token');
+      if (!token) {
+        setSubmitError('Please sign in with your Name and Mobile Number first so your selected frames can be added to your Cart.');
+        setIsSubmitting(false);
+        return;
+      }
+      const headers = { Authorization: `Bearer ${token}` };
+      const productIds = selectedFrames
+        .map((f) => (f.db_id != null ? f.db_id : (f.product_id || f.id)))
+        .filter((id) => id != null && id !== '');
+
+      if (productIds.length === 0) {
+        setSubmitError('No valid frame IDs found in your selection. Please re-select frames and try again.');
+        setIsSubmitting(false);
+        return;
+      }
+
+      const res = await axios.post('/api/customer/face-analysis/add-to-cart', {
+        product_ids: productIds,
+        needs_eye_test: false,
+        questionnaire: {
+          purpose: 'Fashion / Personal Use (No Eye Test)',
+          lastCheck: 'Skipped (No Eye Test Required)',
+          hasRx: false,
+          prescriptionFileUrl: null,
+          prescriptionFileName: null,
+          rawOcr: null,
+          ocrQuality: null,
+          prescriptionDetails: null,
+          symptoms: [],
+          notes: 'Direct frame purchase without eye test'
+        },
+        customer_mobile: customerUser?.mobile || null
+      }, { headers });
+
+      if (res.data?.status === 'success') {
+        setNeedsEyeTestChoice(false);
+        setAddedCount(res.data.added_count || selectedFrames.length);
+        setAddedNeedsEyeTest(false);
+        setStep('success_confirmation');
+        if (onAddedToCart) onAddedToCart();
+      } else {
+        setSubmitError(res.data?.message || 'Failed to add frames for direct purchase.');
+      }
+    } catch (err) {
+      console.error('Error skipping eye test for direct purchase:', err);
+      setSubmitError(err.response?.data?.detail || 'Failed to add frames to cart. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   return (
     <div
       style={{
@@ -526,41 +585,20 @@ export default function FrameSelectionWorkflowModal({
 
                 {/* The Two Clear Options */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '14px' }}>
-                  {/* OPTION A: NO */}
-                  <button
-                    type="button"
-                    disabled={isSubmitting}
-                    onClick={() => {
-                      setNeedsEyeTestChoice(false);
-                      setHasExistingRx(true);
-                      setStep('testing_questionnaire');
-                    }}
+                  {/* OPTION A: BUY FRAMES WITHOUT AN EYE TEST */}
+                  <div
                     style={{
                       padding: '1.1rem 1rem',
                       borderRadius: '12px',
                       border: '1.5px solid #cbd5e1',
                       background: '#ffffff',
                       color: '#1e293b',
-                      cursor: isSubmitting ? 'not-allowed' : 'pointer',
-                      textAlign: 'left',
                       display: 'flex',
                       flexDirection: 'column',
                       justifyContent: 'space-between',
                       gap: '10px',
                       transition: 'all 0.15s ease',
                       boxShadow: '0 2px 4px rgba(15, 23, 42, 0.03)'
-                    }}
-                    onMouseEnter={(e) => {
-                      if (!isSubmitting) {
-                        e.currentTarget.style.borderColor = '#2563eb';
-                        e.currentTarget.style.backgroundColor = '#f8fafc';
-                      }
-                    }}
-                    onMouseLeave={(e) => {
-                      if (!isSubmitting) {
-                        e.currentTarget.style.borderColor = '#cbd5e1';
-                        e.currentTarget.style.backgroundColor = '#ffffff';
-                      }
                     }}
                   >
                     <div>
@@ -575,26 +613,65 @@ export default function FrameSelectionWorkflowModal({
                         }}
                       >
                         <ShoppingBag size={18} color="#2563eb" />
-                        <span>NO, I DON'T NEED AN EYE TEST.</span>
+                        <span>BUY FRAMES WITHOUT AN EYE TEST</span>
                       </div>
                       <div style={{ fontSize: '0.78rem', color: '#475569', marginTop: '6px', lineHeight: 1.4 }}>
-                        I already have my prescription or need plain/reading frames. Answer the quick questionnaire once to add all {selectedFrames.length} frames to your Cart and proceed to purchase &amp; payment.
+                        Buying spectacles for fashion, personal use, or zero-power wear? Skip the eye test and add all {selectedFrames.length} frame(s) straight to your Cart for immediate purchase.
                       </div>
+                      {submitError && (
+                        <div style={{ marginTop: '8px', padding: '6px 8px', borderRadius: '6px', background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: '0.75rem', fontWeight: 600 }}>
+                          {submitError}
+                        </div>
+                      )}
                     </div>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        fontSize: '0.78rem',
-                        fontWeight: 800,
-                        color: '#2563eb'
-                      }}
-                    >
-                      <span>Answer Questionnaire &amp; Proceed to Cart ({selectedFrames.length})</span>
-                      <ArrowRight size={14} />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={handleDirectPurchaseSkipEyeTest}
+                        style={{
+                          width: '100%',
+                          padding: '0.62rem 0.9rem',
+                          borderRadius: '8px',
+                          border: 'none',
+                          background: '#2563eb',
+                          color: '#ffffff',
+                          fontSize: '0.80rem',
+                          fontWeight: 800,
+                          cursor: isSubmitting ? 'not-allowed' : 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '6px'
+                        }}
+                      >
+                        <span>{isSubmitting ? 'Adding to Cart...' : `Skip Eye Test & Buy Directly (${selectedFrames.length})`}</span>
+                        <ArrowRight size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => {
+                          setNeedsEyeTestChoice(false);
+                          setHasExistingRx(true);
+                          setStep('testing_questionnaire');
+                        }}
+                        style={{
+                          width: '100%',
+                          padding: '0.42rem 0.65rem',
+                          borderRadius: '8px',
+                          border: '1px solid #cbd5e1',
+                          background: '#f8fafc',
+                          color: '#334155',
+                          fontSize: '0.73rem',
+                          fontWeight: 700,
+                          cursor: isSubmitting ? 'not-allowed' : 'pointer'
+                        }}
+                      >
+                        Have an existing Rx to upload? Attach Prescription →
+                      </button>
                     </div>
-                  </button>
+                  </div>
 
                   {/* OPTION B: YES -> Skip questionnaire & go straight to Home Test Appointment (Trial only, Location-based Home Test Cost) */}
                   <button

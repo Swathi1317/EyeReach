@@ -619,17 +619,21 @@ export default function CustomerPortal({
   };
 
   useEffect(() => {
+    setOrders([]);
+    setCustomerAppointments([]);
+    setCustomerAppointment(null);
     fetchCart();
     fetchNotifications();
     fetchCustomerOrders();
     fetchCustomerReceipts();
-  }, [customerUser?.mobile]);
+  }, [customerUser?.id, customerUser?.mobile]);
 
   // Fetch latest customer appointments from backend
   const fetchCustomerAppointment = async () => {
     try {
-      if (customerUser?.mobile || customerUser?.email) {
+      if (customerUser && !customerUser.isGuest && (customerUser.id || customerUser.mobile || customerUser.email)) {
         const params = {};
+        if (customerUser.id) params.customer_id = customerUser.id;
         if (customerUser.mobile) params.mobile_number = customerUser.mobile;
         if (customerUser.email) params.email = customerUser.email;
         const res = await axios.get('/api/appointments', { params });
@@ -637,8 +641,12 @@ export default function CustomerPortal({
           setCustomerAppointments(res.data);
           setCustomerAppointment(res.data[0]);
           localStorage.setItem('eyereach_last_appointment_id', res.data[0].appointment_id);
-          return;
+        } else {
+          setCustomerAppointments([]);
+          setCustomerAppointment(null);
+          localStorage.removeItem('eyereach_last_appointment_id');
         }
+        return;
       }
       const storedApptId = localStorage.getItem('eyereach_last_appointment_id');
       if (storedApptId) {
@@ -655,25 +663,24 @@ export default function CustomerPortal({
 
   useEffect(() => {
     fetchCustomerAppointment();
-  }, [customerUser?.mobile, customerUser?.email]);
+  }, [customerUser?.id, customerUser?.mobile, customerUser?.email]);
 
-  // Real-time polling when appointment is Pending doctor review
+  // Real-time bidirectional sync polling every 10s + tab focus refresh
   useEffect(() => {
-    if (!customerAppointment?.appointment_id || customerAppointment?.status !== 'Pending') return;
-    const timer = setInterval(async () => {
-      try {
-        const res = await axios.get(`/api/appointments/${customerAppointment.appointment_id}`);
-        if (res.data && res.data.status !== customerAppointment.status) {
-          setCustomerAppointment(res.data);
-          fetchCustomerAppointment();
-          fetchNotifications();
-        }
-      } catch (err) {
-        // silent polling catch
-      }
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [customerAppointment?.appointment_id, customerAppointment?.status]);
+    if (!customerUser?.id && !customerUser?.mobile && !customerAppointment?.appointment_id) return;
+    const syncPortalState = () => {
+      fetchCustomerAppointment();
+      fetchCustomerOrders();
+      fetchNotifications();
+      fetchCustomerReceipts();
+    };
+    const timer = setInterval(syncPortalState, 10000);
+    window.addEventListener('focus', syncPortalState);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', syncPortalState);
+    };
+  }, [customerUser?.mobile, customerUser?.email, customerAppointment?.appointment_id]);
 
   const handleManualRefreshAppointment = async () => {
     setRefreshingAppointment(true);
@@ -1151,8 +1158,13 @@ export default function CustomerPortal({
         notes: homeServiceForm.rx_notes || 'Customer entered existing valid prescription.'
       } : null;
 
+      const targetShopId = selectedShopId
+        ? parseInt(selectedShopId)
+        : (trialFrames[0]?.shop_id || (shops && shops.length > 0 ? shops[0].id : undefined));
+
       const payload = {
         service_type: serviceCategory,
+        shop_id: targetShopId,
         appointment_date: homeServiceForm.appointment_date,
         appointment_time: homeServiceForm.appointment_time,
         full_name: homeServiceForm.full_name.trim(),
@@ -1245,15 +1257,32 @@ export default function CustomerPortal({
   };
 
   const getOrderStatusStep = (statusStr) => {
-    if (!statusStr) return 1;
+    if (!statusStr) return 2;
     const s = statusStr.toLowerCase();
-    if (s.includes('received') || s === 'completed') return 6;
-    if (s.includes('delivered')) return 5;
-    if (s.includes('dispatched') || s.includes('shipped')) return 4;
-    if (s.includes('preparing')) return 3;
-    if (s.includes('accepted') || s.includes('confirmed')) return 2;
-    if (s.includes('placed') || s.includes('pending')) return 1;
-    return 1;
+    if (s.includes('received') || s === 'completed') return 9;
+    if (s.includes('delivered')) return 8;
+    if (s.includes('out for delivery')) return 7;
+    if (s.includes('dispatched') || s.includes('shipped')) return 6;
+    if (s.includes('ready for dispatch')) return 5;
+    if (s.includes('preparing')) return 4;
+    if (s.includes('accepted') || s.includes('confirmed')) return 3;
+    if (s.includes('waiting') || s.includes('placed') || s.includes('pending')) return 2;
+    return 2;
+  };
+
+  const getAppointmentStatusStep = (appt) => {
+    if (!appt) return 2;
+    const vs = (appt.visit_status || '').toLowerCase();
+    const st = (appt.status || '').toLowerCase();
+    if (vs.includes('examination completed') || st === 'completed') return 11;
+    if (vs.includes('in progress') || st === 'in progress') return 9;
+    if (vs.includes('on the way') || vs === 'dispatched') return 8;
+    if (vs.includes('appointment confirmed') || vs === 'scheduled' || st === 'confirmed') return 7;
+    if (vs.includes('appointment accepted') || vs === 'approved' || vs === 'accepted') return 6;
+    if (vs.includes('pending optometrist') || vs === 'pending review') return 5;
+    if (vs.includes('optometrist assigned')) return 4;
+    if (vs.includes('shop accepted') || st === 'shop accepted') return 3;
+    return 2;
   };
 
   const faceShapes = [
@@ -1834,14 +1863,29 @@ export default function CustomerPortal({
       <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '1.5rem 2rem 3rem' }}>
         
         {/* Live Doctor Appointment Status Card */}
-        {(customerAppointments.length > 0 ? customerAppointments.filter(a => a.status !== 'Completed') : (customerAppointment ? [customerAppointment] : [])).slice(0, 2).map((appt) => (
+        {(customerAppointments.length > 0 ? customerAppointments : (customerAppointment ? [customerAppointment] : [])).slice(0, 5).map((appt) => {
+          const apptStep = getAppointmentStatusStep(appt);
+          const isApptRejected = appt.status === 'Rejected' || appt.status === 'Cancelled';
+          const apptStages = [
+            { step: 1, label: 'Appointment Requested' },
+            { step: 2, label: 'Pending Shop Confirmation' },
+            { step: 3, label: 'Shop Accepted' },
+            { step: 4, label: 'Optometrist Assigned' },
+            { step: 5, label: 'Pending Optometrist Approval' },
+            { step: 6, label: 'Appointment Accepted' },
+            { step: 7, label: 'Appointment Confirmed' },
+            { step: 8, label: 'Optometrist On the Way' },
+            { step: 9, label: 'Examination in Progress' },
+            { step: 10, label: 'Examination Completed' }
+          ];
+          return (
           <div key={appt.appointment_id || appt.id} style={{
-            background: appt.status === 'Confirmed'
+            background: appt.status === 'Confirmed' || appt.status === 'Completed'
               ? 'linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%)'
               : appt.status === 'Rejected'
                 ? 'linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%)'
                 : 'linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%)',
-            border: appt.status === 'Confirmed'
+            border: appt.status === 'Confirmed' || appt.status === 'Completed'
               ? '1px solid #86efac'
               : appt.status === 'Rejected'
                 ? '1px solid #fecaca'
@@ -1903,29 +1947,39 @@ export default function CustomerPortal({
                               ? '#b91c1c'
                               : '#0369a1'
                     }}>
-                      {appt.status === 'Confirmed'
-                        ? 'Your home appointment has been confirmed!'
-                        : appt.status === 'Rescheduled'
-                          ? 'Your appointment has been rescheduled'
-                          : appt.status === 'Cancelled'
-                            ? 'Appointment Cancelled'
-                            : appt.status === 'Rejected'
-                              ? 'Appointment Request Declined'
-                              : 'Your doorstep service request is pending optical shop confirmation'}
+                      {appt.status === 'Completed' || appt.visit_status === 'Examination Completed'
+                        ? 'Your home eye examination is completed!'
+                        : appt.status === 'In Progress' || appt.visit_status === 'Examination in Progress'
+                          ? 'Your home eye examination is in progress'
+                          : appt.visit_status === 'Optometrist On the Way'
+                            ? 'Optometrist is on the way to your address!'
+                            : appt.status === 'Confirmed' || appt.visit_status === 'Appointment Confirmed'
+                              ? 'Your home appointment has been confirmed!'
+                              : appt.visit_status === 'Shop Accepted' || appt.status === 'Shop Accepted'
+                                ? 'Optical shop accepted your appointment request!'
+                                : appt.status === 'Rescheduled'
+                                  ? 'Your appointment has been rescheduled'
+                                  : appt.status === 'Cancelled'
+                                    ? 'Appointment Cancelled'
+                                    : appt.status === 'Rejected'
+                                      ? 'Appointment Request Declined'
+                                      : appt.doctor_name
+                                        ? 'Optometrist assigned — awaiting approval'
+                                        : 'Your doorstep service request is pending optical shop confirmation'}
                     </span>
                     <span style={{
-                      backgroundColor: appt.status === 'Confirmed'
+                      backgroundColor: (appt.status === 'Confirmed' || appt.status === 'Completed' || appt.visit_status === 'Shop Accepted')
                         ? '#dcfce7'
-                        : appt.status === 'Rescheduled'
+                        : appt.status === 'Rescheduled' || appt.status === 'In Progress' || appt.visit_status === 'Optometrist On the Way'
                           ? '#e0f2fe'
                           : appt.status === 'Cancelled'
                             ? '#f1f5f9'
                             : appt.status === 'Rejected'
                               ? '#fee2e2'
                               : '#fef3c7',
-                      color: appt.status === 'Confirmed'
+                      color: (appt.status === 'Confirmed' || appt.status === 'Completed' || appt.visit_status === 'Shop Accepted')
                         ? '#15803d'
-                        : appt.status === 'Rescheduled'
+                        : appt.status === 'Rescheduled' || appt.status === 'In Progress' || appt.visit_status === 'Optometrist On the Way'
                           ? '#0284c7'
                           : appt.status === 'Cancelled'
                             ? '#64748b'
@@ -1936,9 +1990,9 @@ export default function CustomerPortal({
                       fontWeight: 700,
                       padding: '2px 9px',
                       borderRadius: '999px',
-                      border: appt.status === 'Confirmed'
+                      border: (appt.status === 'Confirmed' || appt.status === 'Completed' || appt.visit_status === 'Shop Accepted')
                         ? '1px solid #bbf7d0'
-                        : appt.status === 'Rescheduled'
+                        : appt.status === 'Rescheduled' || appt.status === 'In Progress' || appt.visit_status === 'Optometrist On the Way'
                           ? '1px solid #bae6fd'
                           : appt.status === 'Cancelled'
                             ? '1px solid #cbd5e1'
@@ -1946,15 +2000,17 @@ export default function CustomerPortal({
                               ? '1px solid #fecaca'
                               : '1px solid #fde68a'
                     }}>
-                      {appt.status === 'Confirmed'
-                        ? '✓ Confirmed'
-                        : appt.status === 'Rescheduled'
-                          ? '↻ Rescheduled'
-                          : appt.status === 'Cancelled'
-                            ? '✗ Cancelled'
-                            : appt.status === 'Rejected'
-                              ? '✗ Declined'
-                              : '⏳ Pending Shop Confirmation'}
+                      {appt.visit_status && appt.visit_status !== 'Pending'
+                        ? appt.visit_status
+                        : appt.status === 'Confirmed'
+                          ? '✓ Appointment Confirmed'
+                          : appt.status === 'Rescheduled'
+                            ? '↻ Rescheduled'
+                            : appt.status === 'Cancelled'
+                              ? '✗ Cancelled'
+                              : appt.status === 'Rejected'
+                                ? '✗ Declined'
+                                : (appt.doctor_name ? 'Pending Optometrist Approval' : '⏳ Pending Shop Confirmation')}
                     </span>
                     {appt.payment_status && (
                       <span style={{
@@ -1974,11 +2030,40 @@ export default function CustomerPortal({
                   </div>
 
                   <div style={{ fontSize: '0.85rem', color: '#475569', lineHeight: 1.45 }}>
-                    {appt.status === 'Confirmed' ? (
+                    {appt.status === 'Completed' ? (
                       <>
-                        The optical store has scheduled your appointment for <strong>{appt.appointment_date}</strong> at <strong>{appt.appointment_time}</strong>.
+                        <strong style={{ color: '#15803d' }}>Eye Examination Completed</strong> on <strong>{appt.appointment_date}</strong>.
+                        {appt.doctor_name && <span> Examined by <strong>{appt.doctor_name}</strong>.</span>}
+                        {appt.doctor_notes && (
+                          <div style={{ marginTop: '4px', padding: '6px 10px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '6px', fontSize: '0.80rem', color: '#166534' }}>
+                            <strong>Clinical Findings &amp; Notes:</strong> {appt.doctor_notes}
+                          </div>
+                        )}
+                        {appt.prescription_data && (appt.prescription_data.right_eye_od || appt.prescription_data.left_eye_os) && (
+                          <div style={{ marginTop: '6px', padding: '8px 10px', background: '#ffffff', border: '1px solid #86efac', borderRadius: '8px', fontSize: '0.78rem', color: '#0f172a' }}>
+                            <div style={{ fontWeight: 800, color: '#15803d', marginBottom: '3px' }}>Confirmed Exam Prescription Stored</div>
+                            <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+                              <span><strong>OD (Right):</strong> SPH {appt.prescription_data.right_eye_od?.sph ?? '0.00'} | CYL {appt.prescription_data.right_eye_od?.cyl ?? '0.00'} | AXIS {appt.prescription_data.right_eye_od?.axis ?? '0'}</span>
+                              <span><strong>OS (Left):</strong> SPH {appt.prescription_data.left_eye_os?.sph ?? '0.00'} | CYL {appt.prescription_data.left_eye_os?.cyl ?? '0.00'} | AXIS {appt.prescription_data.left_eye_os?.axis ?? '0'}</span>
+                              {appt.prescription_data.ipd_mm && <span><strong>IPD:</strong> {appt.prescription_data.ipd_mm} mm</span>}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    ) : appt.status === 'In Progress' || appt.visit_status === 'Examination in Progress' ? (
+                      <>
+                        Your examination is currently <strong>In Progress</strong> ({appt.appointment_date} at {appt.appointment_time}).
+                        {appt.doctor_name && <span> Optometrist: <strong>{appt.doctor_name}</strong>.</span>}
+                      </>
+                    ) : appt.visit_status === 'Optometrist On the Way' ? (
+                      <>
+                        Optometrist <strong>{appt.doctor_name || 'Specialist'}</strong> is <strong>On the Way</strong> to your address for <strong>{appt.appointment_date}</strong> ({appt.appointment_time}).
+                      </>
+                    ) : appt.status === 'Confirmed' ? (
+                      <>
+                        Approved &amp; scheduled for <strong>{appt.appointment_date}</strong> at <strong>{appt.appointment_time}</strong>.
                         {appt.doctor_name && (
-                          <span> Visiting Optometrist: <strong>{appt.doctor_name}</strong>.</span>
+                          <span> Assigned Optometrist: <strong>{appt.doctor_name}</strong>.</span>
                         )}
                         {appt.home_address && (
                           <div style={{ fontSize: '0.80rem', color: '#64748b', marginTop: '3px' }}>
@@ -1998,8 +2083,12 @@ export default function CustomerPortal({
                       </>
                     ) : (
                       <>
-                        Requested for <strong>{appt.appointment_date}</strong> at <strong>{appt.appointment_time}</strong>.
-                        Ref: <code style={{ background: '#e2e8f0', padding: '1px 5px', borderRadius: '4px' }}>{appt.appointment_id}</code>.
+                        {appt.doctor_name ? (
+                          <span>Assigned to <strong>{appt.doctor_name}</strong> (Pending Optometrist Review) for <strong>{appt.appointment_date}</strong> at <strong>{appt.appointment_time}</strong>.</span>
+                        ) : (
+                          <span>Requested for <strong>{appt.appointment_date}</strong> at <strong>{appt.appointment_time}</strong>. Store owner will assign an optometrist shortly.</span>
+                        )}
+                        {' '}Ref: <code style={{ background: '#e2e8f0', padding: '1px 5px', borderRadius: '4px' }}>{appt.appointment_id}</code>.
                       </>
                     )}
                   </div>
@@ -2142,8 +2231,138 @@ export default function CustomerPortal({
                 </button>
               </div>
             </div>
+
+            {/* 10-Stage Appointment Tracking Timeline */}
+            {!isApptRejected && (
+              <div style={{ marginTop: '1rem', paddingTop: '0.9rem', borderTop: '1px dashed rgba(148, 163, 184, 0.45)', overflowX: 'auto', overflowY: 'hidden' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#0f2a56', marginBottom: '0.55rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>Home Appointment Tracking Progress {appt.shop_name ? `• ${appt.shop_name}` : ''}</span>
+                  <span style={{ color: '#0369a1' }}>{appt.visit_status || appt.status}</span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(10, minmax(74px, 1fr))', gap: '4px', minWidth: '760px', paddingBottom: '2px' }}>
+                  {apptStages.map((st) => {
+                    const recordedStages = new Map((appt.status_history || []).map((h) => [h.stage, h.timestamp]));
+                    const isCurrent = apptStep === st.step;
+                    const hasStageRecord =
+                      recordedStages.has(st.label) ||
+                      (st.label === 'Pending Shop Confirmation' && recordedStages.has('Pending Store Review'));
+                    const isCompleted = !isCurrent && (st.step === 1 ? apptStep > 1 : (hasStageRecord && apptStep > st.step));
+                    const histEntry = (appt.status_history || []).find((h) => h.stage === st.label || (st.label === 'Pending Shop Confirmation' && h.stage === 'Pending Store Review'));
+                    const tsLabel = histEntry?.timestamp || (st.step === 1 ? appt.created_at : null);
+                    return (
+                      <div key={st.step} style={{ textAlign: 'center' }}>
+                        <div style={{
+                          width: '24px',
+                          height: '24px',
+                          borderRadius: '50%',
+                          background: isCompleted ? '#0f2a56' : isCurrent ? '#ffffff' : '#e2e8f0',
+                          color: isCompleted ? '#ffffff' : isCurrent ? '#0f2a56' : '#64748b',
+                          border: isCompleted ? '2px solid #0f2a56' : isCurrent ? '2.5px solid #0284c7' : '2px solid #cbd5e1',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          margin: '0 auto 4px auto',
+                          fontSize: '0.68rem',
+                          fontWeight: 800,
+                          boxShadow: isCurrent ? '0 0 0 3px rgba(2, 132, 199, 0.18)' : 'none'
+                        }}>
+                          {isCompleted ? <Check size={12} /> : st.step}
+                        </div>
+                        <div style={{ fontSize: '0.64rem', fontWeight: isCompleted || isCurrent ? 700 : 500, color: isCompleted || isCurrent ? '#0f172a' : '#64748b', lineHeight: 1.15 }}>
+                          {st.label}
+                        </div>
+                        {tsLabel && (isCompleted || isCurrent) && (
+                          <div style={{ fontSize: '0.56rem', color: '#475569', marginTop: '2px', lineHeight: 1.1 }}>
+                            {tsLabel}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
-        ))}
+          );
+        })}
+
+        {/* Live Order Tracking Summary Card right on Customer Dashboard */}
+        {orders.length > 0 && (
+          <div style={{
+            background: '#ffffff',
+            border: '1px solid #cbd5e1',
+            borderRadius: '14px',
+            padding: '1rem 1.35rem',
+            marginBottom: '1rem',
+            boxShadow: '0 2px 10px rgba(15, 23, 42, 0.04)'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 800, color: '#0f2a56', fontSize: '0.96rem' }}>
+                <ShoppingBag size={18} color="#2563eb" />
+                <span>My Recent Frame Orders ({orders.length})</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => { fetchCustomerOrders(); setShowOrdersModal(true); }}
+                style={{
+                  background: '#eff6ff',
+                  color: '#1d4ed8',
+                  border: '1px solid #bfdbfe',
+                  borderRadius: '8px',
+                  padding: '0.35rem 0.85rem',
+                  fontSize: '0.78rem',
+                  fontWeight: 800,
+                  cursor: 'pointer'
+                }}
+              >
+                Track Full 8-Stage Progress →
+              </button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem' }}>
+              {orders.slice(0, 3).map((ord) => (
+                <div
+                  key={`live-ord-${ord.id}`}
+                  onClick={() => setShowOrdersModal(true)}
+                  style={{
+                    cursor: 'pointer',
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '10px',
+                    padding: '0.75rem 0.9rem',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '10px'
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 800, fontSize: '0.84rem', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {ord.product_name} {ord.product_id ? `(Frame #${ord.product_id})` : ''}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#475569', marginTop: '2px' }}>
+                      #{ord.order_number} • Store: <strong>{ord.shop_name}</strong>
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                    <div style={{ fontWeight: 800, fontSize: '0.84rem', color: '#0f2a56' }}>₹{ord.total_amount}</div>
+                    <span style={{
+                      display: 'inline-block',
+                      marginTop: '2px',
+                      padding: '2px 7px',
+                      borderRadius: '999px',
+                      fontSize: '0.68rem',
+                      fontWeight: 800,
+                      background: ord.status === 'Delivered' ? '#dcfce7' : ord.status === 'Rejected' ? '#fee2e2' : '#dbeafe',
+                      color: ord.status === 'Delivered' ? '#15803d' : ord.status === 'Rejected' ? '#b91c1c' : '#1e40af'
+                    }}>
+                      {ord.status === 'Order Placed' ? 'Waiting for Store Approval' : ord.status}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* SECTION HEADER: TITLE & WISHLIST SWITCHER */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.35rem', flexWrap: 'wrap', gap: '12px' }}>
@@ -2637,7 +2856,7 @@ export default function CustomerPortal({
                           }}>
                             <Store size={14} color="#2563eb" />
                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {p.shop.shop_name}
+                              {p.shop.shop_name} • ID #{p.id}
                             </span>
                           </div>
                         )}
@@ -3959,7 +4178,46 @@ export default function CustomerPortal({
             </div>
 
             <form onSubmit={handleBookHomeService}>
-              
+              {/* Optical Shop Selector (Ensures booking reaches exact Store Owner Portal) */}
+              {shops && shops.length > 0 && (
+                <div style={{
+                  background: '#eff6ff',
+                  border: '1px solid #bfdbfe',
+                  borderRadius: '10px',
+                  padding: '0.8rem 0.9rem',
+                  marginBottom: '1rem'
+                }}>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 800, color: '#0f2a56', marginBottom: '5px' }}>
+                    Select Optical Store / Dispensary *
+                  </label>
+                  <select
+                    value={selectedShopId || shops[0]?.id || ''}
+                    onChange={(e) => {
+                      setSelectedShopId(e.target.value);
+                      if (homeServiceForm.appointment_date) {
+                        setTimeout(() => fetchAvailableSlots(homeServiceForm.appointment_date), 0);
+                      }
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '0.5rem 0.65rem',
+                      borderRadius: '8px',
+                      border: '1px solid #93c5fd',
+                      fontSize: '0.82rem',
+                      fontWeight: 700,
+                      color: '#0f172a',
+                      background: '#ffffff'
+                    }}
+                  >
+                    {shops.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.shop_name} {s.shop_address ? `— ${s.shop_address}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {/* Service A: Frame Selection Info (Choices A & C) */}
               {(serviceCategory === 'frame_trial' || serviceCategory === 'both') && (
                 <div style={{
@@ -4479,11 +4737,13 @@ export default function CustomerPortal({
                   const isRejected = ord.status === 'Rejected' || ord.status === 'Cancelled';
                   const steps = [
                     { step: 1, label: 'Order Placed' },
-                    { step: 2, label: 'Order Accepted' },
-                    { step: 3, label: 'Preparing' },
-                    { step: 4, label: 'Dispatched' },
-                    { step: 5, label: 'Delivered' },
-                    { step: 6, label: 'Customer Received' }
+                    { step: 2, label: 'Waiting for Store Approval' },
+                    { step: 3, label: 'Order Accepted' },
+                    { step: 4, label: 'Preparing Frames' },
+                    { step: 5, label: 'Ready for Dispatch' },
+                    { step: 6, label: 'Dispatched' },
+                    { step: 7, label: 'Out for Delivery' },
+                    { step: 8, label: 'Delivered' }
                   ];
 
                   return (
@@ -4637,15 +4897,17 @@ export default function CustomerPortal({
                           <div style={{ overflowX: 'auto', marginBottom: '1rem' }}>
                             <div style={{
                               display: 'grid',
-                              gridTemplateColumns: 'repeat(6, minmax(56px, 1fr))',
-                              gap: '4px',
+                              gridTemplateColumns: 'repeat(8, minmax(74px, 1fr))',
+                              gap: '6px',
                               position: 'relative',
-                              minWidth: '360px'
+                              minWidth: '610px'
                             }}>
                             {steps.map((st) => {
-                              const isCompleted = currentStep > st.step;
+                              const recordedOrderMap = new Map((ord.status_history || []).map((h) => [h.stage, h.timestamp]));
                               const isCurrent = currentStep === st.step;
-                              const isPending = currentStep < st.step;
+                              const isCompleted = !isCurrent && (st.step === 1 ? currentStep > 1 : (recordedOrderMap.has(st.label) && currentStep > st.step));
+                              const histEntry = (ord.status_history || []).find((h) => h.stage === st.label);
+                              const tsLabel = histEntry?.timestamp || (st.step === 1 ? ord.created_at : null);
 
                               let circleBg = '#e2e8f0';
                               let circleColor = '#64748b';
@@ -4688,13 +4950,18 @@ export default function CustomerPortal({
                                     {isCompleted ? <Check size={14} /> : st.step}
                                   </div>
                                   <div style={{
-                                    fontSize: '0.68rem',
+                                    fontSize: '0.66rem',
                                     fontWeight: textWeight,
                                     color: textColor,
                                     lineHeight: 1.2
                                   }}>
                                     {st.label}
                                   </div>
+                                  {tsLabel && (isCompleted || isCurrent) && (
+                                    <div style={{ fontSize: '0.57rem', color: '#475569', marginTop: '2px', lineHeight: 1.1 }}>
+                                      {tsLabel}
+                                    </div>
+                                  )}
                                 </div>
                               );
                             })}
@@ -4702,7 +4969,7 @@ export default function CustomerPortal({
                           </div>
 
                           {/* Delivery Receipt Confirmation Action */}
-                          {currentStep === 5 && (
+                          {(currentStep === 8 || ord.status === 'Delivered') && (
                             <div style={{
                               background: '#f0fdf4',
                               border: '1px solid #86efac',

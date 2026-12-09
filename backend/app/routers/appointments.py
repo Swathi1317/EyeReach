@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from ..db.database import get_db
 from ..db.models import Appointment, Doctor, Product, Customer, CustomerNotification, Shop
+from ..utils.status_history import unpack_status_history, append_status_history
 
 router = APIRouter(prefix="/api/appointments", tags=["EyeReach Appointments"])
 
@@ -55,6 +56,8 @@ class AppointmentCreate(BaseModel):
     service_location_zone: Optional[str] = Field(default="suburban", description="Location tier for home eye test fee calculation")
     consultation_fee: Optional[float] = Field(default=None, description="Home eye test cost alone (frames brought for free trial)")
     payment_method: Optional[str] = Field(default="Cash / UPI on Visit", description="Payment method for home eye test fee")
+    shop_id: Optional[int] = Field(None, description="Target optical shop ID selected by the customer")
+    customer_id: Optional[int] = Field(None, description="Authenticated customer ID")
     face_analysis: Optional[FaceAnalysisData] = Field(None, description="Automatically populated face analysis and sketch results")
     selected_frames: Optional[List[dict]] = Field(default_factory=list, description="Frames selected by customer from My Frame Picks to try at home")
 
@@ -73,6 +76,7 @@ class AppointmentResponse(BaseModel):
     purpose: str
     additional_message: Optional[str] = None
     status: str
+    visit_status: Optional[str] = None
     created_at: str
     consultation_fee: Optional[float] = 299.0
     payment_method: Optional[str] = "Cash / UPI on Visit"
@@ -98,6 +102,11 @@ class AppointmentResponse(BaseModel):
     doctor_id: Optional[int] = None
     doctor_name: Optional[str] = None
     doctor_notes: Optional[str] = None
+    customer_id: Optional[int] = None
+    shop_id: Optional[int] = None
+    shop_name: Optional[str] = None
+    prescription_data: Optional[dict] = None
+    status_history: Optional[List[dict]] = None
 
 def unpack_selected_frames(raw_json: Optional[str]) -> List[dict]:
     import json
@@ -241,10 +250,19 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
     import json
     selected_frames_str = json.dumps(data.selected_frames) if data.selected_frames else None
 
-    # 7. Resolve Target Shop from selected frames & find Shop's active Doctor/Optometrist
+    # 7. Resolve Target Shop (explicit shop_id -> selected frames' shop_id -> first Shop)
     target_shop_id = None
-    if data.selected_frames:
+    if data.shop_id:
+        explicit_shop = db.query(Shop).filter(Shop.id == data.shop_id).first()
+        if explicit_shop:
+            target_shop_id = explicit_shop.id
+    if not target_shop_id and data.selected_frames:
         for fr in data.selected_frames:
+            if fr.get("shop_id"):
+                explicit_fr_shop = db.query(Shop).filter(Shop.id == int(fr.get("shop_id"))).first()
+                if explicit_fr_shop:
+                    target_shop_id = explicit_fr_shop.id
+                    break
             raw_pid = fr.get("product_id") or fr.get("id")
             if raw_pid is not None:
                 p_obj = None
@@ -262,13 +280,21 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
         first_shop = db.query(Shop).order_by(Shop.id.asc()).first()
         target_shop_id = first_shop.id if first_shop else 1
 
-    assigned_doc = db.query(Doctor).filter(
-        Doctor.shop_id == target_shop_id,
-        Doctor.is_active == True
-    ).first()
-    if not assigned_doc:
-        assigned_doc = db.query(Doctor).filter(Doctor.is_active == True).first()
-    assigned_doc_id = assigned_doc.id if assigned_doc else None
+    # 7b. Resolve Customer ID cleanly
+    clean_mob_digits = re.sub(r"\D", "", data.mobile_number or "")[-10:]
+    cust_obj = None
+    if data.customer_id:
+        cust_obj = db.query(Customer).filter(Customer.id == data.customer_id).first()
+    if not cust_obj:
+        cust_obj = db.query(Customer).filter(
+            (Customer.mobile.endswith(clean_mob_digits) if clean_mob_digits else False) |
+            (Customer.email == data.email.strip().lower())
+        ).first()
+    resolved_cust_id = cust_obj.id if cust_obj else None
+
+    # Keep doctor_id unassigned on initial customer booking so Store Owner explicitly accepts & assigns an Optometrist
+    assigned_doc = None
+    assigned_doc_id = None
 
     computed_fee = resolve_home_test_fee(data.service_location_zone, data.consultation_fee)
     pay_method = (data.payment_method or "Cash / UPI on Visit").strip()
@@ -276,10 +302,12 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
     pay_status = "Paid" if is_online_paid else "Pending"
 
     # Persist to Database with Pending status (Requirement 4: must not automatically become Confirmed)
+    from ..utils.status_history import append_status_history, unpack_status_history
     new_appt = Appointment(
         appointment_id=new_appointment_id,
         appointment_type=norm_type,
         shop_id=target_shop_id,
+        customer_id=resolved_cust_id,
         full_name=data.full_name.strip(),
         mobile_number=data.mobile_number.strip(),
         email=data.email.strip().lower(),
@@ -290,7 +318,8 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
         purpose=data.purpose.strip(),
         additional_message=data.additional_message.strip() if data.additional_message else None,
         status="Pending",
-        visit_status="Pending",
+        visit_status="Pending Shop Confirmation",
+        status_history_json=append_status_history(None, "Appointment Requested", "Pending Shop Confirmation"),
         service_type="vision_test" if not data.selected_frames else "both",
         doctor_id=assigned_doc_id,
         selected_frames_json=selected_frames_str,
@@ -360,6 +389,7 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
         purpose=new_appt.purpose,
         additional_message=new_appt.additional_message,
         status=new_appt.status,
+        visit_status=new_appt.visit_status or new_appt.status,
         created_at=new_appt.created_at.strftime("%Y-%m-%d %H:%M:%S") if new_appt.created_at else "",
         consultation_fee=float(new_appt.consultation_fee if new_appt.consultation_fee is not None else 299.0),
         payment_method=new_appt.payment_method,
@@ -380,7 +410,11 @@ def create_appointment(data: AppointmentCreate, db: Session = Depends(get_db)):
         doctor_access_url=f"/api/appointments/{new_appt.appointment_id}/doctor-review",
         doctor_id=new_appt.doctor_id,
         doctor_name=doc_name,
-        doctor_notes=new_appt.doctor_notes
+        doctor_notes=new_appt.doctor_notes,
+        customer_id=new_appt.customer_id,
+        shop_id=new_appt.shop_id,
+        shop_name=new_appt.shop.shop_name if new_appt.shop else None,
+        status_history=unpack_status_history(new_appt.status_history_json, new_appt.visit_status, new_appt.created_at)
     )
 
 @router.get("", response_model=List[AppointmentResponse])
@@ -388,23 +422,53 @@ def list_appointments(
     appointment_type: Optional[str] = None,
     mobile_number: Optional[str] = None,
     email: Optional[str] = None,
+    customer_id: Optional[int] = None,
     db: Session = Depends(get_db)
 ):
     """
     List scheduled EyeReach appointments with patient biometrics and face sketches.
+    Matches cleanly by customer_id, mobile_number, or email.
     """
+    from sqlalchemy import or_, and_
     query = db.query(Appointment)
     if appointment_type:
         query = query.filter(Appointment.appointment_type == normalize_type(appointment_type))
-    if mobile_number:
-        clean_m = re.sub(r"\D", "", mobile_number)
-        if len(clean_m) >= 10:
-            query = query.filter(Appointment.mobile_number.ilike(f"%{clean_m[-10:]}%"))
-    if email:
-        query = query.filter(Appointment.email.ilike(email.strip()))
+    if customer_id is not None:
+        # Strict account scoping: match this authenticated customer_id, or legacy null-customer_id rows for same mobile/email
+        legacy_filters = []
+        if mobile_number:
+            clean_m = re.sub(r"\D", "", mobile_number)
+            if len(clean_m) >= 10:
+                legacy_filters.append(Appointment.mobile_number.ilike(f"%{clean_m[-10:]}%"))
+        if email:
+            legacy_filters.append(Appointment.email.ilike(email.strip()))
+        if legacy_filters:
+            query = query.filter(or_(Appointment.customer_id == customer_id, and_(Appointment.customer_id == None, or_(*legacy_filters))))
+        else:
+            query = query.filter(Appointment.customer_id == customer_id)
+    else:
+        ident_filters = []
+        if mobile_number:
+            clean_m = re.sub(r"\D", "", mobile_number)
+            if len(clean_m) >= 10:
+                ident_filters.append(Appointment.mobile_number.ilike(f"%{clean_m[-10:]}%"))
+        if email:
+            ident_filters.append(Appointment.email.ilike(email.strip()))
+        if ident_filters:
+            query = query.filter(or_(*ident_filters))
     
     records = query.order_by(Appointment.id.desc()).all()
     
+    import json as _json
+    def _unpack_rx(raw_rx):
+        if not raw_rx:
+            return None
+        try:
+            return _json.loads(raw_rx)
+        except Exception:
+            return None
+
+    from ..utils.status_history import unpack_status_history
     return [
         AppointmentResponse(
             id=r.id,
@@ -421,6 +485,7 @@ def list_appointments(
             purpose=r.purpose,
             additional_message=r.additional_message,
             status=r.status,
+            visit_status=r.visit_status or r.status,
             created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
             consultation_fee=float(r.consultation_fee if r.consultation_fee is not None else 250.0),
             payment_method=r.payment_method,
@@ -440,7 +505,12 @@ def list_appointments(
             doctor_access_url=f"/api/appointments/{r.appointment_id}/doctor-review",
             doctor_id=r.doctor_id,
             doctor_name=r.doctor.name if r.doctor else None,
-            doctor_notes=r.doctor_notes
+            doctor_notes=r.doctor_notes,
+            customer_id=r.customer_id,
+            shop_id=r.shop_id,
+            shop_name=r.shop.shop_name if r.shop else None,
+            prescription_data=_unpack_rx(r.prescription_data_json),
+            status_history=unpack_status_history(r.status_history_json, r.visit_status or r.status, r.created_at)
         )
         for r in records
     ]
@@ -460,6 +530,14 @@ def get_appointment_by_id(appointment_id: str, db: Session = Depends(get_db)):
             detail=f"Appointment '{appointment_id}' not found."
         )
 
+    import json as _json
+    rx_parsed = None
+    if appt.prescription_data_json:
+        try:
+            rx_parsed = _json.loads(appt.prescription_data_json)
+        except Exception:
+            rx_parsed = None
+
     return AppointmentResponse(
         id=appt.id,
         appointment_id=appt.appointment_id,
@@ -475,6 +553,7 @@ def get_appointment_by_id(appointment_id: str, db: Session = Depends(get_db)):
         purpose=appt.purpose,
         additional_message=appt.additional_message,
         status=appt.status,
+        visit_status=appt.visit_status or appt.status,
         created_at=appt.created_at.strftime("%Y-%m-%d %H:%M:%S") if appt.created_at else "",
         consultation_fee=float(appt.consultation_fee if appt.consultation_fee is not None else 250.0),
         payment_method=appt.payment_method,
@@ -494,7 +573,12 @@ def get_appointment_by_id(appointment_id: str, db: Session = Depends(get_db)):
         doctor_access_url=f"/api/appointments/{appt.appointment_id}/doctor-review",
         doctor_id=appt.doctor_id,
         doctor_name=appt.doctor.name if appt.doctor else None,
-        doctor_notes=appt.doctor_notes
+        doctor_notes=appt.doctor_notes,
+        customer_id=appt.customer_id,
+        shop_id=appt.shop_id,
+        shop_name=appt.shop.shop_name if appt.shop else None,
+        prescription_data=rx_parsed,
+        status_history=unpack_status_history(appt.status_history_json, appt.visit_status or appt.status, appt.created_at)
     )
 
 @router.get("/{appointment_id}/doctor-review")

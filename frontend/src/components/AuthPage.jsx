@@ -134,17 +134,6 @@ export default function AuthPage({ onLogin }) {
   });
   const [isShopRegister, setIsShopRegister] = useState(false);
 
-  // Doctor / Optometrist State
-  const [doctorForm, setDoctorForm] = useState({
-    name: '',
-    mobile: '',
-    specialization: 'Consultant Optometrist',
-    qualification: 'B.Optom',
-    email: '',
-    password: ''
-  });
-  const [isDoctorRegister, setIsDoctorRegister] = useState(false);
-
   // UI States
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -294,65 +283,6 @@ export default function AuthPage({ onLogin }) {
     }
   };
 
-  // ----------------- DOCTOR / OPTOMETRIST AUTH -----------------
-  const handleDoctorLogin = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    setAuthError(null);
-    setAuthSuccess(null);
-
-    if (isDoctorRegister && !doctorForm.name.trim()) {
-      setAuthError('Please enter Doctor full name.');
-      setLoading(false);
-      return;
-    }
-    if (!doctorForm.email.trim()) {
-      setAuthError('Please enter doctor email address.');
-      setLoading(false);
-      return;
-    }
-    if (!doctorForm.password || doctorForm.password.length < 6) {
-      setAuthError('Password must be at least 6 characters.');
-      setLoading(false);
-      return;
-    }
-
-    try {
-      if (isDoctorRegister) {
-        const res = await axios.post('/api/doctor/register', {
-          name: doctorForm.name.trim(),
-          email: doctorForm.email.trim(),
-          password: doctorForm.password,
-          mobile: doctorForm.mobile.trim() || '9800000000',
-          specialization: doctorForm.specialization.trim() || 'Consultant Optometrist',
-          qualification: doctorForm.qualification.trim() || 'B.Optom'
-        });
-        localStorage.setItem('smartframe_token', res.data.token);
-        setAuthSuccess(res.data.message);
-        onLogin({
-          isGuest: false,
-          role: 'doctor',
-          ...res.data.doctor
-        }, false);
-      } else {
-        const res = await axios.post('/api/doctor/login', {
-          email: doctorForm.email.trim(),
-          password: doctorForm.password
-        });
-        localStorage.setItem('smartframe_token', res.data.token);
-        onLogin({
-          isGuest: false,
-          role: 'doctor',
-          ...res.data.doctor
-        }, true);
-      }
-    } catch (err) {
-      setAuthError(err.response?.data?.detail || 'Doctor authentication failed. Please verify your credentials.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   // ----------------- FORGOT PASSWORD -----------------
   const handleForgotPasswordSubmit = async (e) => {
     e.preventDefault();
@@ -476,14 +406,6 @@ export default function AuthPage({ onLogin }) {
               <Store size={18} />
               <span>Optical Store</span>
             </button>
-            <button
-              type="button"
-              className={`eyereach-portal-btn ${role === 'doctor' ? 'active-navy' : ''}`}
-              onClick={() => { setRole('doctor'); setAuthError(null); setAuthSuccess(null); }}
-            >
-              <Stethoscope size={18} />
-              <span>Doctor</span>
-            </button>
           </div>
 
           {/* Heading */}
@@ -491,20 +413,14 @@ export default function AuthPage({ onLogin }) {
             <h2 className="eyereach-main-heading">
               {role === 'customer'
                 ? 'Your Vision, Your Care, Your EyeReach.'
-                : role === 'doctor'
-                  ? (isDoctorRegister ? 'Register Doctor Account' : 'Doctor & Optometrist Console')
-                  : 'Shop Owner & Optometrist Portal'}
+                : 'Optical Store & Optometry Portal'}
             </h2>
             <p className="eyereach-sub-description">
               {role === 'customer'
                 ? (customerMethod === 'mobile'
                     ? 'Enter your details below for simple, instant access to home testing.'
                     : 'Sign in with your registered email and password credentials.')
-                : role === 'doctor'
-                  ? (isDoctorRegister
-                      ? 'Create your persistent doctor credentials once, then log in anytime using your email and password.'
-                      : 'Sign in with your registered doctor email and password to review appointments and prescriptions.')
-                  : 'Direct communication portal between customer and optical shop owner or optometrist for home visits, vision tests, and orders.'}
+                : 'Unified portal for Optical Store Owners and in-shop Optometrists to manage frames, assign appointments, complete eye exams, and track orders.'}
             </p>
           </div>
 
@@ -972,157 +888,6 @@ export default function AuthPage({ onLogin }) {
             </div>
           )}
 
-          {/* ================= DOCTOR / OPTOMETRIST PORTAL ================= */}
-          {role === 'doctor' && (
-            <div className="eyereach-shop-body">
-              <form onSubmit={handleDoctorLogin} className="eyereach-form-stack">
-                {isDoctorRegister && (
-                  <>
-                    <div className="eyereach-field-group">
-                      <label className="eyereach-label">
-                        <span>Doctor Full Name <strong className="required-star">*</strong></span>
-                      </label>
-                      <div className="eyereach-input-box navy-box">
-                        <span className="eyereach-input-icon"><User size={22} /></span>
-                        <input
-                          type="text"
-                          required
-                          placeholder="e.g. Dr. Aditi Rao"
-                          value={doctorForm.name}
-                          onChange={(e) => setDoctorForm({ ...doctorForm, name: e.target.value })}
-                          className="eyereach-input"
-                        />
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                      <div className="eyereach-field-group">
-                        <label className="eyereach-label"><span>Mobile Number</span></label>
-                        <div className="eyereach-input-box navy-box">
-                          <span className="eyereach-input-icon"><Phone size={18} /></span>
-                          <input
-                            type="tel"
-                            placeholder="10-digit mobile"
-                            value={doctorForm.mobile}
-                            onChange={(e) => setDoctorForm({ ...doctorForm, mobile: e.target.value })}
-                            className="eyereach-input"
-                          />
-                        </div>
-                      </div>
-                      <div className="eyereach-field-group">
-                        <label className="eyereach-label"><span>Qualification</span></label>
-                        <div className="eyereach-input-box navy-box">
-                          <span className="eyereach-input-icon"><Stethoscope size={18} /></span>
-                          <input
-                            type="text"
-                            placeholder="e.g. M.Optom"
-                            value={doctorForm.qualification}
-                            onChange={(e) => setDoctorForm({ ...doctorForm, qualification: e.target.value })}
-                            className="eyereach-input"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                <div className="eyereach-field-group">
-                  <label className="eyereach-label">
-                    <span>Doctor / Optometrist Email <strong className="required-star">*</strong></span>
-                  </label>
-                  <div className="eyereach-input-box navy-box">
-                    <span className="eyereach-input-icon"><Mail size={22} /></span>
-                    <input
-                      type="email"
-                      required
-                      placeholder="e.g. doctor@eyereach.com"
-                      value={doctorForm.email}
-                      onChange={(e) => setDoctorForm({ ...doctorForm, email: e.target.value })}
-                      className="eyereach-input"
-                    />
-                  </div>
-                </div>
-
-                <div className="eyereach-field-group">
-                  <div className="eyereach-label">
-                    <span>Password <strong className="required-star">*</strong></span>
-                  </div>
-                  <div className="eyereach-input-box navy-box">
-                    <span className="eyereach-input-icon"><Lock size={22} /></span>
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      placeholder="Enter password (min 6 chars)"
-                      value={doctorForm.password}
-                      onChange={(e) => setDoctorForm({ ...doctorForm, password: e.target.value })}
-                      className="eyereach-input"
-                    />
-                    <button
-                      type="button"
-                      className="eyereach-password-toggle"
-                      onClick={() => setShowPassword(!showPassword)}
-                    >
-                      {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
-                    </button>
-                  </div>
-                </div>
-
-                {!isDoctorRegister && (
-                  <div style={{
-                    padding: '0.75rem 0.95rem',
-                    backgroundColor: '#eff6ff',
-                    border: '1px solid #bfdbfe',
-                    borderRadius: '10px',
-                    fontSize: '0.80rem',
-                    color: '#1e3a8a',
-                    lineHeight: 1.45
-                  }}>
-                    <div style={{ fontWeight: 800, marginBottom: '2px' }}>Clinical Optometry Account:</div>
-                    <div>Default Demo Doctor: <strong>doctor@eyereach.com</strong> (Password: <code>doctor123</code>)</div>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="eyereach-action-btn primary-navy"
-                >
-                  {loading ? (isDoctorRegister ? 'Creating Doctor Account...' : 'Authenticating Doctor Account...') : (
-                    <>
-                      <span>{isDoctorRegister ? 'Register Doctor Account' : 'Sign In to Doctor Console'}</span>
-                      <ArrowRight size={22} />
-                    </>
-                  )}
-                </button>
-
-                <div className="eyereach-method-switch">
-                  {isDoctorRegister ? (
-                    <>
-                      Already registered as a doctor?{' '}
-                      <button
-                        type="button"
-                        onClick={() => { setIsDoctorRegister(false); setAuthError(null); setAuthSuccess(null); }}
-                        className="eyereach-text-link navy-link"
-                      >
-                        Sign in to existing account
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      New optometrist or doctor?{' '}
-                      <button
-                        type="button"
-                        onClick={() => { setIsDoctorRegister(true); setAuthError(null); setAuthSuccess(null); }}
-                        className="eyereach-text-link navy-link"
-                      >
-                        Register Doctor Account
-                      </button>
-                    </>
-                  )}
-                </div>
-              </form>
-            </div>
-          )}
         </div>
       </div>
 

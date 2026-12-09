@@ -48,6 +48,20 @@ def ensure_schema_migrations():
                     conn.execute(text("ALTER TABLE appointments ADD COLUMN paid_at DATETIME;"))
                 if "transaction_id" not in cols:
                     conn.execute(text("ALTER TABLE appointments ADD COLUMN transaction_id VARCHAR(100);"))
+                if "status_history_json" not in cols:
+                    conn.execute(text("ALTER TABLE appointments ADD COLUMN status_history_json TEXT;"))
+                if "customer_id" not in cols:
+                    conn.execute(text("ALTER TABLE appointments ADD COLUMN customer_id INTEGER;"))
+                    conn.execute(text("""
+                        UPDATE appointments
+                        SET customer_id = (
+                            SELECT c.id FROM customers c
+                            WHERE LOWER(c.email) = LOWER(appointments.email)
+                               OR (LENGTH(appointments.mobile_number) >= 10 AND c.mobile LIKE '%' || SUBSTR(appointments.mobile_number, -10))
+                            LIMIT 1
+                        )
+                        WHERE customer_id IS NULL;
+                    """))
 
                 # 2. Products migrations
                 p_res = conn.execute(text("PRAGMA table_info(products);")).fetchall()
@@ -114,6 +128,8 @@ def ensure_schema_migrations():
                     conn.execute(text("ALTER TABLE orders ADD COLUMN transaction_id VARCHAR(100);"))
                 if "paid_at" not in o_cols:
                     conn.execute(text("ALTER TABLE orders ADD COLUMN paid_at DATETIME;"))
+                if "status_history_json" not in o_cols:
+                    conn.execute(text("ALTER TABLE orders ADD COLUMN status_history_json TEXT;"))
 
                 # 5. Doctors migrations
                 d_res = conn.execute(text("PRAGMA table_info(doctors);")).fetchall()
@@ -560,6 +576,105 @@ def seed_demo_sample_inventory(db):
         print(f"Notice during sample demo inventory seeding: {e}")
 
 
+def seed_demo_sample_appointments(db):
+    """Ensure Service A & Service B bookings are populated across demo optical shops so Service B is never empty."""
+    try:
+        import json
+        import datetime
+        shops = db.query(Shop).order_by(Shop.id.asc()).all()
+        if not shops:
+            return
+        rajesh_shop = next((s for s in shops if "rajesh@visioncraft.com" in (s.email or "").lower()), shops[0])
+        luxe_shop = next((s for s in shops if "luxe" in (s.shop_name or "").lower()), shops[min(1, len(shops)-1)])
+        demo_shops = {s.id: s for s in (shops[0], rajesh_shop, luxe_shop)}
+        today_plus_2 = (datetime.date.today() + datetime.timedelta(days=2)).isoformat()
+        today_plus_3 = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
+
+        added = 0
+        for s_id, s_obj in demo_shops.items():
+            has_trial = db.query(Appointment).filter(
+                Appointment.shop_id == s_id,
+                Appointment.service_type.in_(["frame_trial", "both"])
+            ).first()
+            if has_trial:
+                continue
+
+            shop_frames = db.query(Product).filter(Product.shop_id == s_id, Product.is_active == True).limit(2).all()
+            if not shop_frames:
+                shop_frames = db.query(Product).filter(Product.is_active == True).limit(2).all()
+            frames_payload = [
+                {
+                    "id": p.id,
+                    "product_id": p.product_id,
+                    "name": p.name,
+                    "brand": p.brand,
+                    "price": p.price,
+                    "front_image": p.front_image,
+                    "color": p.color,
+                    "material": p.material,
+                    "shape": p.shape
+                }
+                for p in shop_frames
+            ]
+
+            appt_b = Appointment(
+                appointment_id=f"DEMO-SB-S{s_id}-101",
+                appointment_type="home_testing",
+                service_type="frame_trial",
+                shop_id=s_id,
+                full_name="Neha Kapoor (Demo Trial)",
+                mobile_number="9845001122",
+                email="neha.demo@eyereach.com",
+                appointment_date=today_plus_2,
+                appointment_time="11:00 AM",
+                home_address="24 Indiranagar 100ft Rd, Bengaluru",
+                purpose="Service B: Home Frame Trial (2 Selected Frames)",
+                additional_message="[Sample Demo] Customer requested doorstep try-on for 2 frames.",
+                status="Pending",
+                visit_status="Pending",
+                selected_frames_json=json.dumps(frames_payload),
+                face_shape="Oval",
+                ipd_mm=62.0,
+                eye_shape="Almond",
+                consultation_fee=299.0,
+                payment_method="UPI Online",
+                payment_status="Paid",
+                doctor_id=None
+            )
+            appt_a = Appointment(
+                appointment_id=f"DEMO-SA-S{s_id}-102",
+                appointment_type="home_testing",
+                service_type="both",
+                shop_id=s_id,
+                full_name="Rohan Deshmukh (Demo Exam)",
+                mobile_number="9845003344",
+                email="rohan.demo@eyereach.com",
+                appointment_date=today_plus_3,
+                appointment_time="04:00 PM",
+                home_address="15 Koramangala 4th Block, Bengaluru",
+                purpose="Service A & B: Home Vision Test + Trial Frames",
+                additional_message="[Sample Demo] Fresh home eye test & frame fit check requested.",
+                status="Pending",
+                visit_status="Pending",
+                selected_frames_json=json.dumps(frames_payload[:1]),
+                face_shape="Square",
+                ipd_mm=63.5,
+                eye_shape="Round",
+                consultation_fee=199.0,
+                payment_method="Cash / UPI on Visit",
+                payment_status="Pending",
+                doctor_id=None
+            )
+            db.add_all([appt_b, appt_a])
+            added += 2
+        if added > 0:
+            db.commit()
+            print(f"Seeded {added} demo Service A & Service B appointments across optical stores.")
+    except Exception as e:
+        db.rollback()
+        print(f"Notice during sample appointment seeding: {e}")
+
+
 def init_and_seed_db():
     ensure_schema_migrations()
     db = SessionLocal()
@@ -570,6 +685,7 @@ def init_and_seed_db():
         if existing_shop:
             # Ensure demo shop rajesh@visioncraft.com has standard password if unmodified demo
             seed_demo_sample_inventory(db)
+            seed_demo_sample_appointments(db)
             seed_customer_frame_preferences(db)
             seed_optical_lens_catalogue(db)
             return
@@ -856,6 +972,7 @@ def init_and_seed_db():
         db.add_all([ord1, ord2, ord3])
         db.commit()
         seed_demo_sample_inventory(db)
+        seed_demo_sample_appointments(db)
         seed_customer_frame_preferences(db)
         seed_optical_lens_catalogue(db)
         print("Database initialized and successfully seeded!")

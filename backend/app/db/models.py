@@ -110,6 +110,7 @@ class Order(Base):
     unit_price = Column(Float, nullable=False)
     total_amount = Column(Float, nullable=False)
     status = Column(String(50), default="Pending") # Pending, Confirmed, Preparing Lenses, Dispatched, Delivered, Completed, Rejected, Cancelled
+    status_history_json = Column(Text, nullable=True)
     rejection_reason = Column(Text, nullable=True)
     
     # Prescription & Service linkage
@@ -138,6 +139,7 @@ class Appointment(Base):
     appointment_type = Column(String(50), nullable=False) # "meeting" or "home_testing"
     service_type = Column(String(50), default="both") # "frame_trial", "vision_test", "both"
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=True, index=True)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True, index=True)
     
     full_name = Column(String(150), nullable=False)
     mobile_number = Column(String(25), nullable=False)
@@ -149,6 +151,7 @@ class Appointment(Base):
     purpose = Column(String(200), nullable=False) # Purpose of Meeting or Type of Test
     additional_message = Column(Text, nullable=True)
     status = Column(String(50), default="Pending") # Pending, Confirmed, Rejected, Completed, Cancelled
+    status_history_json = Column(Text, nullable=True)
     visit_status = Column(String(50), default="Pending") # Pending, Accepted, Scheduled, In Progress, Final Frame Selected, Completed, Rejected
     rejection_reason = Column(Text, nullable=True)
     
@@ -191,6 +194,7 @@ class Appointment(Base):
 
     doctor = relationship("Doctor", back_populates="appointments", foreign_keys=[doctor_id])
     shop = relationship("Shop", back_populates="appointments")
+    customer = relationship("Customer", foreign_keys=[customer_id])
 
 class Doctor(Base):
     __tablename__ = "doctors"

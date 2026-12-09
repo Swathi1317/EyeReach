@@ -8,7 +8,6 @@ import AuthPage, { EyeReachLogo } from './components/AuthPage';
 import ShopDashboard from './components/ShopDashboard/ShopDashboard';
 import CustomerPortal from './components/CustomerPortal/CustomerPortal';
 import AppointmentScheduler from './components/AppointmentScheduler';
-import DoctorDashboard from './components/DoctorDashboard/DoctorDashboard';
 import FrameSelectionWorkflowModal from './components/FrameSelectionWorkflowModal';
 
 const API_BASE = '';
@@ -561,7 +560,7 @@ function App() {
           };
           setCurrentUser(fullUser);
           setIsAuthenticated(true);
-          if (role === 'shop_owner' || role === 'optometrist') {
+          if (role === 'shop_owner' || role === 'optometrist' || role === 'doctor') {
             setActiveView('shop_dashboard');
           } else {
             setActiveView('catalog');
@@ -1195,12 +1194,13 @@ function App() {
     }
   };
 
-  // Secure Logout: clears session token, state, and terminates any active camera
+  // Secure Logout: clears session token, state, and any cross-account cached appointment ID
   const handleLogout = useCallback(() => {
     setIsAuthenticated(false);
     setCurrentUser(null);
     setWelcomeNotice(null);
     localStorage.removeItem('smartframe_token');
+    localStorage.removeItem('eyereach_last_appointment_id');
     try {
       stopCameraAndMesh();
     } catch (_) {}
@@ -3916,6 +3916,7 @@ function App() {
     return (
       <AuthPage 
         onLogin={(user, isReturning) => {
+          localStorage.removeItem('eyereach_last_appointment_id');
           setIsAuthenticated(true);
           const fullUser = user || { isGuest: true, name: 'Guest User', role: 'customer' };
           setCurrentUser(fullUser);

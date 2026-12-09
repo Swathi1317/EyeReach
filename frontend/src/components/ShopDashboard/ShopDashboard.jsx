@@ -63,6 +63,9 @@ export default function ShopDashboard({ shopUser, onLogout }) {
   const [orders, setOrders] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [authError, setAuthError] = useState(null);
+  const [visibleOrdersCount, setVisibleOrdersCount] = useState(25);
+  const [visibleTrialsCount, setVisibleTrialsCount] = useState(25);
+  const [visibleVisionTestsCount, setVisibleVisionTestsCount] = useState(25);
 
   // In-Shop Optometrist Staff Management State
   const [doctors, setDoctors] = useState([]);
@@ -208,6 +211,8 @@ export default function ShopDashboard({ shopUser, onLogout }) {
   const [assignDoctorModal, setAssignDoctorModal] = useState(null);
   const [selectedDoctorIdToAssign, setSelectedDoctorIdToAssign] = useState('');
   const [recordRxModal, setRecordRxModal] = useState(null);
+  const [optometryDoctorFilter, setOptometryDoctorFilter] = useState('all');
+  const [optometryServiceFilter, setOptometryServiceFilter] = useState('all');
   const [rxForm, setRxForm] = useState({
     sph_od: -1.25,
     cyl_od: -0.50,
@@ -247,8 +252,8 @@ export default function ShopDashboard({ shopUser, onLogout }) {
   const [viewOrderPrescription, setViewOrderPrescription] = useState(null);
 
   // Fetch Dashboard Stats
-  const fetchStats = async () => {
-    setLoadingStats(true);
+  const fetchStats = async (silent = false) => {
+    if (!silent && !stats) setLoadingStats(true);
     try {
       const res = await axios.get('/api/shop/dashboard/stats', { headers: getAuthHeaders() });
       setStats(res.data);
@@ -259,7 +264,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
         setAuthError(err.response?.data?.detail || 'Authentication required or session expired. Please log in again to access your optical shop.');
       }
     } finally {
-      setLoadingStats(false);
+      if (!silent) setLoadingStats(false);
     }
   };
 
@@ -552,7 +557,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
         axios.get('/api/shop/home-appointments', { headers: getAuthHeaders() })
       ]);
       setPreferencesData(prefRes.data);
-      setHomeAppointments(apptRes.data?.appointments || []);
+      setHomeAppointments(Array.isArray(apptRes.data) ? apptRes.data : (apptRes.data?.appointments || []));
     } catch (err) {
       console.error('Error fetching customer preferences:', err);
     } finally {
@@ -624,8 +629,8 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     }
   };
 
-  const fetchHomeTrials = async () => {
-    setLoadingHomeTrials(true);
+  const fetchHomeTrials = async (silent = false) => {
+    if (!silent && homeTrials.length === 0) setLoadingHomeTrials(true);
     try {
       const res = await axios.get('/api/shop/home-trials', { headers: getAuthHeaders() });
       setHomeTrials(res.data || []);
@@ -636,8 +641,8 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     }
   };
 
-  const fetchVisionTests = async () => {
-    setLoadingVisionTests(true);
+  const fetchVisionTests = async (silent = false) => {
+    if (!silent && visionTests.length === 0) setLoadingVisionTests(true);
     try {
       const res = await axios.get('/api/shop/vision-tests', { headers: getAuthHeaders() });
       setVisionTests(res.data || []);
@@ -671,26 +676,32 @@ export default function ShopDashboard({ shopUser, onLogout }) {
 
   useEffect(() => {
     if (isOptometrist) {
-      if (activeTab === 'home_trials') fetchHomeTrials();
-      else if (activeTab === 'vision_tests') fetchVisionTests();
+      if (activeTab === 'home_trials') fetchHomeTrials(true);
+      else if (activeTab === 'vision_tests') fetchVisionTests(true);
+      else if (activeTab === 'completed_services') { fetchVisionTests(true); fetchHomeTrials(true); }
       else if (activeTab === 'receipts') fetchShopReceipts();
       return;
     }
     if (activeTab === 'inventory') {
       fetchProducts();
     } else if (activeTab === 'dashboard') {
-      fetchStats();
+      fetchStats(true);
       fetchAnalytics();
     } else if (activeTab === 'analytics') {
-      fetchStats();
+      fetchStats(true);
       fetchAnalytics();
-    } else if (activeTab === 'orders') {
+    } else if (['orders', 'new_orders', 'direct_purchases'].includes(activeTab)) {
       fetchOrders();
     } else if (activeTab === 'home_trials') {
-      fetchHomeTrials();
-    } else if (activeTab === 'vision_tests') {
-      fetchVisionTests();
+      fetchHomeTrials(true);
       fetchDoctors();
+    } else if (['vision_tests', 'home_eye_tests'].includes(activeTab)) {
+      fetchVisionTests(true);
+      fetchDoctors();
+    } else if (activeTab === 'completed_services') {
+      fetchOrders();
+      fetchVisionTests(true);
+      fetchHomeTrials(true);
     } else if (activeTab === 'receipts') {
       fetchShopReceipts();
     } else if (activeTab === 'customers') {
@@ -701,6 +712,29 @@ export default function ShopDashboard({ shopUser, onLogout }) {
       fetchProfile();
     }
   }, [activeTab, shapeFilter, genderFilter, isOptometrist]);
+
+  // Real-time silent bidirectional sync polling every 15s + tab focus refresh
+  useEffect(() => {
+    if (!shopUser?.id) return;
+    const syncStoreData = () => {
+      if (document.hidden) return;
+      if (isOptometrist) {
+        fetchVisionTests(true);
+        fetchHomeTrials(true);
+      } else {
+        fetchStats(true);
+        fetchOrders();
+        fetchVisionTests(true);
+        fetchHomeTrials(true);
+      }
+    };
+    const timer = setInterval(syncStoreData, 15000);
+    window.addEventListener('focus', syncStoreData);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', syncStoreData);
+    };
+  }, [shopUser?.id, isOptometrist]);
 
   // Handle AI Description Generation
   const handleGenerateDescription = async () => {
@@ -1103,7 +1137,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     }
   };
 
-  // Assign in-shop optometrist to vision test
+  // Assign in-shop optometrist to vision test / optometry appointment
   const handleAssignVisionTestOptometrist = async (e) => {
     e.preventDefault();
     if (!assignDoctorModal || !selectedDoctorIdToAssign) return;
@@ -1112,6 +1146,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
         doctor_id: parseInt(selectedDoctorIdToAssign)
       }, { headers: getAuthHeaders() });
       fetchVisionTests();
+      fetchHomeTrials();
       setAssignDoctorModal(null);
       setSelectedDoctorIdToAssign('');
     } catch (err) {
@@ -1126,6 +1161,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
         rejection_reason: rejectionReason || undefined
       }, { headers: getAuthHeaders() });
       fetchVisionTests();
+      fetchHomeTrials();
       if (visionTestRejectionModal) {
         setVisionTestRejectionModal(null);
         setVisionTestRejectionReason('');
@@ -1135,7 +1171,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
     }
   };
 
-  // Record confirmed clinical exam prescription
+  // Record confirmed clinical exam prescription & findings
   const handleRecordPrescription = async (e) => {
     e.preventDefault();
     if (!recordRxModal) return;
@@ -1155,8 +1191,9 @@ export default function ShopDashboard({ shopUser, onLogout }) {
         optometrist_name: rxForm.optometrist_name || undefined
       }, { headers: getAuthHeaders() });
 
-      setRxSubmitMsg({ type: 'success', text: 'Confirmed clinical exam prescription recorded successfully!' });
+      setRxSubmitMsg({ type: 'success', text: 'Examination completed and findings saved to database!' });
       fetchVisionTests();
+      fetchHomeTrials();
       setTimeout(() => {
         setRecordRxModal(null);
         setRxSubmitMsg(null);
@@ -1206,15 +1243,20 @@ export default function ShopDashboard({ shopUser, onLogout }) {
   };
 
   const menuItems = isOptometrist ? [
-    { id: 'vision_tests', label: 'Assigned Vision Tests', icon: Stethoscope, group: 'Clinical Schedule', desc: 'Review assigned home vision tests, verify customer prescriptions, and update visit status.' },
-    { id: 'home_trials', label: 'Home Frame Trials', icon: Glasses, group: 'Clinical Schedule', desc: 'Prepare and manage spectacle frames requested for doorstep customer try-on.' },
+    { id: 'vision_tests', label: 'Optometry Assignments', icon: Stethoscope, group: 'Clinical Schedule', desc: 'Review assigned Service A & B appointments, examine patient biometrics, approve visits, and save exam findings.' },
+    { id: 'home_trials', label: 'Home Frame Trial Requests', icon: Glasses, group: 'Clinical Schedule', desc: 'Prepare and manage spectacle frames requested for doorstep customer try-on.' },
+    { id: 'completed_services', label: 'Completed Services', icon: CheckCircle2, group: 'Records', desc: 'Review completed eye examinations and recorded clinical findings.' },
     { id: 'receipts', label: 'Appointment Receipts', icon: FileText, group: 'Records', desc: 'View appointment confirmation receipts and billing status.' }
   ] : [
     { id: 'dashboard', label: 'Overview', icon: LayoutDashboard, group: 'Overview', desc: 'Monitor inventory health, stock levels, and recent optical store activity.' },
     { id: 'analytics', label: 'Store Analytics', icon: BarChart3, group: 'Overview', desc: 'Review sales trends, top performing frames, and store metrics.' },
-    { id: 'orders', label: 'Customer Orders', icon: ShoppingBag, group: 'Orders & Home Care', desc: 'Manage customer orders, uploaded prescriptions, and delivery updates.' },
-    { id: 'home_trials', label: 'Home Frame Trials', icon: Glasses, group: 'Orders & Home Care', desc: 'Review doorstep frame trial bookings and prepare selected frames.' },
-    { id: 'vision_tests', label: 'Optometrists & Vision Tests', icon: Stethoscope, group: 'Orders & Home Care', desc: 'Assign optometrists to home visits and manage doctor schedules.' },
+    { id: 'new_orders', label: 'New Customer Orders', icon: ShoppingBag, group: 'Orders & Home Care', desc: 'Incoming orders awaiting approval. Accept, reject, or move orders to frame preparation.' },
+    { id: 'direct_purchases', label: 'Direct Frame Purchases', icon: ShoppingBag, group: 'Orders & Home Care', desc: 'Option A direct spectacle purchases placed without requiring an eye test.' },
+    { id: 'orders', label: 'All Store Orders', icon: Truck, group: 'Orders & Home Care', desc: 'Manage all customer orders, frame preparation, dispatch, and delivery tracking.' },
+    { id: 'home_eye_tests', label: 'Home Eye Test Appointments', icon: Calendar, group: 'Orders & Home Care', desc: 'Doorstep eye test appointments awaiting optometrist assignment, approval, and exam completion.' },
+    { id: 'home_trials', label: 'Home Frame Trial Requests', icon: Glasses, group: 'Orders & Home Care', desc: 'Review doorstep frame trial bookings, assign optometrists, and dispatch trials.' },
+    { id: 'vision_tests', label: 'Optometry Assignments', icon: Stethoscope, group: 'Optometry & Clinical', desc: 'Manage in-shop optometrists, assign Service A & B visits, review & approve exams, and record clinical findings.' },
+    { id: 'completed_services', label: 'Completed Services', icon: CheckCircle2, group: 'Orders & Home Care', desc: 'Archive of delivered orders, completed home eye examinations, and finished frame trials.' },
     { id: 'receipts', label: 'Receipts & Billing', icon: FileText, group: 'Orders & Home Care', desc: 'Track online payments, cash collections, and appointment receipts.' },
     { id: 'inventory', label: 'Frame Inventory', icon: Glasses, group: 'Catalog & Customers', desc: 'Browse, search, edit, and manage stock for all spectacle frames.' },
     { id: 'add_frame', label: 'Add New Frame', icon: PlusCircle, group: 'Catalog & Customers', desc: 'Add an individual optical frame with boxing dimensions and photos.' },
@@ -1615,6 +1657,91 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   </div>
                 </div>
               </div>
+
+              {/* Actionable Incoming Orders & Appointments Inbox */}
+              {(() => {
+                const pendingOrdList = orders.filter((o) => ['Order Placed', 'Placed', 'Pending', 'Waiting for Store Approval'].includes(o.status));
+                const pendingApptList = visionTests.filter((v) => ['Pending', 'Requested', 'Pending Store Review', 'Pending Shop Confirmation', 'Shop Accepted'].includes(v.visit_status || v.status));
+                return (pendingOrdList.length > 0 || pendingApptList.length > 0) ? (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))', gap: '1.25rem', marginBottom: '1.75rem' }}>
+                    <div style={{ background: '#ffffff', borderRadius: '12px', border: '1.5px solid #bfdbfe', padding: '1.25rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                        <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800, color: '#0f2a56' }}>
+                          New Customer Orders Awaiting Approval ({pendingOrdList.length})
+                        </h3>
+                        <button type="button" onClick={() => setActiveTab('new_orders')} style={{ background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', borderRadius: '6px', padding: '4px 10px', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}>
+                          Open New Orders →
+                        </button>
+                      </div>
+                      {pendingOrdList.length === 0 ? (
+                        <div style={{ fontSize: '0.80rem', color: '#64748b' }}>No pending orders right now.</div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                          {pendingOrdList.slice(0, 4).map((o) => (
+                            <div key={`ov-ord-${o.id}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.6rem 0.75rem', background: '#f8fafc', borderRadius: '8px', gap: '8px', flexWrap: 'wrap' }}>
+                              <div>
+                                <div style={{ fontWeight: 800, fontSize: '0.82rem', color: '#0f172a' }}>
+                                  #{o.product_id} {o.product_name}
+                                </div>
+                                <div style={{ fontSize: '0.72rem', color: '#475569' }}>
+                                  Customer #{o.customer_id || '—'} ({o.customer_name}) • {o.order_number}
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                <button type="button" onClick={() => handleUpdateOrderStatus(o.id, 'Order Accepted')} style={{ padding: '4px 9px', background: '#0f2a56', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                  ✓ Accept
+                                </button>
+                                <button type="button" onClick={() => setOrderRejectionModal(o)} style={{ padding: '4px 8px', background: '#fff', color: '#b91c1c', border: '1px solid #fecaca', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                  Reject
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ background: '#ffffff', borderRadius: '12px', border: '1.5px solid #bae6fd', padding: '1.25rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                        <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800, color: '#0f2a56' }}>
+                          Home Eye-Test &amp; Trial Bookings ({pendingApptList.length})
+                        </h3>
+                        <button type="button" onClick={() => setActiveTab('home_eye_tests')} style={{ background: '#f0f9ff', border: '1px solid #bae6fd', color: '#0369a1', borderRadius: '6px', padding: '4px 10px', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}>
+                          Manage Bookings →
+                        </button>
+                      </div>
+                      {pendingApptList.length === 0 ? (
+                        <div style={{ fontSize: '0.80rem', color: '#64748b' }}>No pending doorstep bookings right now.</div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                          {pendingApptList.slice(0, 4).map((v) => (
+                            <div key={`ov-vt-${v.id}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.6rem 0.75rem', background: '#f8fafc', borderRadius: '8px', gap: '8px', flexWrap: 'wrap' }}>
+                              <div>
+                                <div style={{ fontWeight: 800, fontSize: '0.82rem', color: '#0f172a' }}>
+                                  #{v.appointment_id} • {v.service_type === 'frame_trial' ? 'Frame Trial' : v.service_type === 'both' ? 'Eye Test + Frame Trial' : 'Home Eye Test'}
+                                </div>
+                                <div style={{ fontSize: '0.72rem', color: '#475569' }}>
+                                  Customer #{v.customer_id || '—'} ({v.customer_name}) • {v.appointment_date} {v.appointment_time}
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                {['Pending', 'Requested', 'Pending Store Review', 'Pending Shop Confirmation'].includes(v.visit_status || v.status) && (
+                                  <button type="button" onClick={() => handleUpdateVisionTestStatus(v.id, 'Shop Accepted')} style={{ padding: '4px 9px', background: '#0f2a56', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                    ✓ Accept
+                                  </button>
+                                )}
+                                <button type="button" onClick={() => { setAssignDoctorModal(v); setSelectedDoctorIdToAssign(doctors[0]?.id ? String(doctors[0].id) : ''); }} style={{ padding: '4px 9px', background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                  Assign Optometrist
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : null;
+              })()}
 
               {/* Middle Section: Recent Orders & Product Categories */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))', gap: '1.5rem', marginBottom: '2rem' }}>
@@ -3472,50 +3599,71 @@ export default function ShopDashboard({ shopUser, onLogout }) {
           )}
 
           {/* TAB 6: CUSTOMER ORDERS */}
-          {activeTab === 'orders' && (
+          {['orders', 'new_orders', 'direct_purchases'].includes(activeTab) && (() => {
+            const displayedOrders = orders.filter((o) => {
+              if (activeTab === 'new_orders') {
+                return ['Order Placed', 'Placed', 'Pending', 'Waiting for Store Approval'].includes(o.status);
+              }
+              if (activeTab === 'direct_purchases') {
+                return Boolean(o.is_direct_purchase) || (!o.is_vision_test_required && !o.is_home_trial);
+              }
+              return true;
+            });
+            const sectionTitle =
+              activeTab === 'new_orders'
+                ? 'New Customer Orders (Awaiting Approval)'
+                : activeTab === 'direct_purchases'
+                  ? 'Direct Frame Purchases (No Eye Test)'
+                  : 'Store Orders & Dispensing Workflow';
+            return (
             <div style={{ background: '#ffffff', padding: '1.75rem', borderRadius: '14px', border: '1px solid #e2e8f0', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
                   <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <ShoppingBag size={22} color="#0f2a56" />
-                    Store Orders & Dispensing Workflow
+                    {sectionTitle}
                   </h2>
                   <p style={{ margin: '4px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
-                    Orders placed with your optical dispensary. Orders from multi-shop checkouts are automatically routed to your store only.
+                    Orders placed with your optical dispensary. Every status transition synchronizes immediately with the Customer Portal timeline.
                   </p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px' }}>
                   <span style={{ padding: '0.4rem 0.85rem', background: '#f1f5f9', borderRadius: '8px', fontSize: '0.82rem', fontWeight: 700, color: '#334155' }}>
-                    Total Orders: {orders.length}
+                    Showing: {displayedOrders.length} / {orders.length} Orders
                   </span>
                 </div>
               </div>
 
-              {orders.length === 0 ? (
+              {displayedOrders.length === 0 ? (
                 <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b', background: '#f8fafc', borderRadius: '10px' }}>
-                  No customer orders received yet. Frames ordered through the boutique catalog will appear here.
+                  No customer orders in this section yet. Orders placed by customers will appear automatically.
                 </div>
               ) : (
-                <div style={{ overflowX: 'auto' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                <div style={{ overflowX: 'auto', width: '100%' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
                     <thead>
                       <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0', color: '#475569', fontWeight: 700 }}>
-                        <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Order ID & Date</th>
-                        <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Customer & Delivery Address</th>
-                        <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Optical Frame & Specs</th>
-                        <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Prescription</th>
-                        <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Price & Payment</th>
-                        <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Status</th>
-                        <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Workflow Actions</th>
+                        <th style={{ padding: '0.65rem 0.65rem', textAlign: 'left' }}>Order ID &amp; Date</th>
+                        <th style={{ padding: '0.65rem 0.65rem', textAlign: 'left' }}>Customer &amp; Delivery Address</th>
+                        <th style={{ padding: '0.65rem 0.65rem', textAlign: 'left' }}>Optical Frame &amp; Specs</th>
+                        <th style={{ padding: '0.65rem 0.65rem', textAlign: 'left' }}>Prescription</th>
+                        <th style={{ padding: '0.65rem 0.65rem', textAlign: 'left' }}>Price &amp; Payment</th>
+                        <th style={{ padding: '0.65rem 0.65rem', textAlign: 'left' }}>Status</th>
+                        <th style={{ padding: '0.65rem 0.65rem', textAlign: 'right', minWidth: '185px' }}>Workflow Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {orders.map((o) => (
+                      {displayedOrders.slice(0, visibleOrdersCount).map((o) => (
                         <tr key={o.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                           <td style={{ padding: '0.85rem 1rem' }}>
                             <div style={{ fontWeight: 800, color: '#0284c7' }}>{o.order_number}</div>
                             <div style={{ fontSize: '0.72rem', color: '#64748b' }}>{o.created_at}</div>
                             <div style={{ display: 'flex', gap: '4px', marginTop: '4px', flexWrap: 'wrap' }}>
+                              {!o.is_vision_test_required && !o.is_home_trial && (
+                                <span style={{ padding: '2px 6px', background: '#dcfce7', color: '#15803d', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 700 }}>
+                                  Direct Purchase
+                                </span>
+                              )}
                               {o.is_home_trial && (
                                 <span style={{ padding: '2px 6px', background: '#e0f2fe', color: '#0369a1', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 700 }}>
                                   Home Trial
@@ -3534,8 +3682,10 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                             </div>
                           </td>
 
-                          <td style={{ padding: '0.85rem 1rem' }}>
-                            <div style={{ fontWeight: 800, color: '#0f172a' }}>{o.customer_name}</div>
+                          <td style={{ padding: '0.65rem 0.65rem' }}>
+                            <div style={{ fontWeight: 800, color: '#0f172a' }}>
+                              {o.customer_name} {o.customer_id ? <span style={{ fontSize: '0.70rem', color: '#0284c7', fontWeight: 700 }}>(ID #{o.customer_id})</span> : null}
+                            </div>
                             <div style={{ fontSize: '0.76rem', color: '#64748b' }}>{o.customer_phone}</div>
                             {o.customer_email && <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>{o.customer_email}</div>}
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem', color: '#334155', marginTop: '4px' }}>
@@ -3555,10 +3705,13 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                 />
                               </div>
                               <div>
-                                <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '0.86rem' }}>
-                                  {o.brand ? `${o.brand} ` : ''}{o.frame_model || o.product_name}
+                                <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '0.84rem' }}>
+                                  {o.brand ? `${o.brand} ` : ''}{o.product_name || o.frame_model}
                                 </div>
-                                <div style={{ fontSize: '0.74rem', color: '#475569' }}>
+                                <div style={{ fontSize: '0.70rem', color: '#0284c7', fontWeight: 700 }}>
+                                  Product #{o.product_id || '—'} {o.frame_model ? `(${o.frame_model})` : ''}
+                                </div>
+                                <div style={{ fontSize: '0.72rem', color: '#475569' }}>
                                   {o.color || 'Standard'} • {o.material || 'Acetate'}
                                 </div>
                                 <div style={{ fontSize: '0.70rem', color: '#64748b' }}>
@@ -3674,10 +3827,10 @@ export default function ShopDashboard({ shopUser, onLogout }) {
 
                           <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-end' }}>
-                              {(o.status === 'Order Placed' || o.status === 'Placed' || o.status === 'Pending') && (
+                              {['Order Placed', 'Placed', 'Pending', 'Waiting for Store Approval'].includes(o.status) && (
                                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                                   <button
-                                    onClick={() => handleUpdateOrderStatus(o.id, 'Confirmed')}
+                                    onClick={() => handleUpdateOrderStatus(o.id, 'Order Accepted')}
                                     style={{
                                       padding: '4px 10px',
                                       background: '#0f2a56',
@@ -3689,10 +3842,10 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                       cursor: 'pointer'
                                     }}
                                   >
-                                    ✓ Confirm
+                                    ✓ Accept Order
                                   </button>
                                   <button
-                                    onClick={() => handleUpdateOrderStatus(o.id, 'Preparing Lenses')}
+                                    onClick={() => handleUpdateOrderStatus(o.id, 'Preparing Frames')}
                                     style={{
                                       padding: '4px 10px',
                                       background: '#2563eb',
@@ -3724,10 +3877,10 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                 </div>
                               )}
 
-                              {o.status === 'Confirmed' && (
+                              {['Confirmed', 'Order Accepted'].includes(o.status) && (
                                 <div style={{ display: 'flex', gap: '6px' }}>
                                   <button
-                                    onClick={() => handleUpdateOrderStatus(o.id, 'Preparing Lenses')}
+                                    onClick={() => handleUpdateOrderStatus(o.id, 'Preparing Frames')}
                                     style={{
                                       padding: '4px 10px',
                                       background: '#0284c7',
@@ -3739,7 +3892,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                       cursor: 'pointer'
                                     }}
                                   >
-                                    Prepare Lenses
+                                    Prepare Frames
                                   </button>
                                   <button
                                     onClick={() => setOrderRejectionModal(o)}
@@ -3759,7 +3912,25 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                 </div>
                               )}
 
-                              {o.status === 'Preparing Lenses' && (
+                              {['Preparing Lenses', 'Preparing Frames'].includes(o.status) && (
+                                <button
+                                  onClick={() => handleUpdateOrderStatus(o.id, 'Ready for Dispatch')}
+                                  style={{
+                                    padding: '4px 10px',
+                                    background: '#7c3aed',
+                                    color: '#ffffff',
+                                    border: 'none',
+                                    borderRadius: '6px',
+                                    fontSize: '0.74rem',
+                                    fontWeight: 700,
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  Ready for Dispatch
+                                </button>
+                              )}
+
+                              {o.status === 'Ready for Dispatch' && (
                                 <button
                                   onClick={() => handleUpdateOrderStatus(o.id, 'Dispatched')}
                                   style={{
@@ -3782,6 +3953,24 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               )}
 
                               {o.status === 'Dispatched' && (
+                                <button
+                                  onClick={() => handleUpdateOrderStatus(o.id, 'Out for Delivery')}
+                                  style={{
+                                    padding: '4px 10px',
+                                    background: '#0369a1',
+                                    color: '#ffffff',
+                                    border: 'none',
+                                    borderRadius: '6px',
+                                    fontSize: '0.74rem',
+                                    fontWeight: 700,
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  Out for Delivery
+                                </button>
+                              )}
+
+                              {o.status === 'Out for Delivery' && (
                                 <button
                                   onClick={() => handleUpdateOrderStatus(o.id, 'Delivered')}
                                   style={{
@@ -3815,9 +4004,12 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                 style={{ padding: '0.25rem 0.5rem', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.74rem', background: '#f8fafc', color: '#0f172a', fontWeight: 600 }}
                               >
                                 <option value="Order Placed">Order Placed</option>
-                                <option value="Confirmed">Confirmed</option>
-                                <option value="Preparing Lenses">Preparing Lenses</option>
+                                <option value="Waiting for Store Approval">Waiting for Store Approval</option>
+                                <option value="Order Accepted">Order Accepted</option>
+                                <option value="Preparing Frames">Preparing Frames</option>
+                                <option value="Ready for Dispatch">Ready for Dispatch</option>
                                 <option value="Dispatched">Dispatched</option>
+                                <option value="Out for Delivery">Out for Delivery</option>
                                 <option value="Delivered">Delivered</option>
                                 <option value="Rejected">Rejected</option>
                               </select>
@@ -3827,10 +4019,22 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       ))}
                     </tbody>
                   </table>
+                  {displayedOrders.length > visibleOrdersCount && (
+                    <div style={{ textAlign: 'center', marginTop: '1rem' }}>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleOrdersCount((c) => c + 25)}
+                        style={{ padding: '0.5rem 1.25rem', background: '#eff6ff', color: '#0f2a56', border: '1px solid #bfdbfe', borderRadius: '8px', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer' }}
+                      >
+                        Show 25 More Orders ({displayedOrders.length - visibleOrdersCount} remaining)
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* TAB: HOME FRAME TRIALS (Service A) */}
           {activeTab === 'home_trials' && (
@@ -3860,7 +4064,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                  {homeTrials.map((t) => (
+                  {homeTrials.slice(0, visibleTrialsCount).map((t) => (
                     <div
                       key={t.id}
                       style={{
@@ -3903,8 +4107,13 @@ export default function ShopDashboard({ shopUser, onLogout }) {
 
                         {/* Customer Info & Staff Optometrist */}
                         <div style={{ textAlign: 'right' }}>
-                          <div style={{ fontWeight: 800, fontSize: '0.92rem', color: '#0f172a' }}>{t.customer_name}</div>
+                          <div style={{ fontWeight: 800, fontSize: '0.92rem', color: '#0f172a' }}>
+                            {t.customer_name} {t.customer_id ? <span style={{ fontSize: '0.74rem', color: '#0284c7' }}>(Customer ID #{t.customer_id})</span> : null}
+                          </div>
                           <div style={{ fontSize: '0.78rem', color: '#64748b' }}>{t.customer_phone} • {t.customer_email}</div>
+                          <div style={{ fontSize: '0.74rem', fontWeight: 700, color: t.payment_status === 'Paid' ? '#15803d' : '#b45309', marginTop: '2px' }}>
+                            Payment: {t.payment_status || 'Pending'} {t.consultation_fee ? `(₹${t.consultation_fee})` : ''}
+                          </div>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px', fontSize: '0.76rem', color: '#334155', marginTop: '2px' }}>
                             <MapPin size={13} color="#0f2a56" />
                             <span>{t.customer_address}</span>
@@ -4044,7 +4253,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
 
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                           <select
-                            value={t.visit_status || 'Pending'}
+                            value={t.visit_status || 'Pending Shop Confirmation'}
                             onChange={(e) => {
                               const nextSt = e.target.value;
                               if (nextSt === 'Rejected') setTrialRejectionModal(t);
@@ -4060,21 +4269,22 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               background: '#f8fafc',
                               cursor: 'pointer'
                             }}
-                            title="Update Service B Home Trial status"
+                            title="Update Home Frame Trial status"
                           >
-                            <option value="Pending">Pending</option>
-                            <option value="Accepted">Accepted</option>
-                            <option value="Scheduled">Scheduled</option>
-                            <option value="Dispatched">Dispatched</option>
-                            <option value="Trial In Progress">Trial In Progress</option>
-                            <option value="Completed">Completed</option>
+                            <option value="Pending Shop Confirmation">Pending Shop Confirmation</option>
+                            <option value="Shop Accepted">Shop Accepted</option>
+                            <option value="Pending Optometrist Approval">Pending Optometrist Approval</option>
+                            <option value="Appointment Confirmed">Appointment Confirmed</option>
+                            <option value="Optometrist On the Way">Optometrist On the Way</option>
+                            <option value="Examination in Progress">Examination in Progress</option>
+                            <option value="Examination Completed">Examination Completed</option>
                             <option value="Rejected">Rejected</option>
                             <option value="Cancelled">Cancelled</option>
                           </select>
-                          {(t.visit_status === 'Requested' || t.visit_status === 'Pending') && (
+                          {['Requested', 'Pending', 'Pending Store Review', 'Pending Shop Confirmation'].includes(t.visit_status || t.status) && (
                             <>
                               <button
-                                onClick={() => handleUpdateHomeTrialStatus(t.id, 'Accepted')}
+                                onClick={() => handleUpdateHomeTrialStatus(t.id, 'Shop Accepted')}
                                 style={{
                                   padding: '0.45rem 0.9rem',
                                   background: '#0f2a56',
@@ -4086,7 +4296,22 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                   cursor: 'pointer'
                                 }}
                               >
-                                ✓ Accept Visit
+                                ✓ Accept Request
+                              </button>
+                              <button
+                                onClick={() => handleUpdateHomeTrialStatus(t.id, 'Appointment Confirmed')}
+                                style={{
+                                  padding: '0.45rem 0.8rem',
+                                  background: '#dcfce7',
+                                  color: '#15803d',
+                                  border: '1px solid #bbf7d0',
+                                  borderRadius: '6px',
+                                  fontSize: '0.76rem',
+                                  fontWeight: 700,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                ✓ Confirm Visit
                               </button>
                               <button
                                 onClick={() => setTrialRejectionModal(t)}
@@ -4104,6 +4329,74 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                 Reject
                               </button>
                             </>
+                          )}
+                          {['Shop Accepted', 'Optometrist Assigned', 'Pending Optometrist Approval'].includes(t.visit_status || t.status) && (
+                            <button
+                              onClick={() => handleUpdateHomeTrialStatus(t.id, 'Appointment Confirmed')}
+                              style={{
+                                padding: '0.45rem 0.85rem',
+                                background: '#dcfce7',
+                                color: '#15803d',
+                                border: '1px solid #bbf7d0',
+                                borderRadius: '6px',
+                                fontSize: '0.76rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              ✓ Approve &amp; Confirm
+                            </button>
+                          )}
+                          {['Appointment Confirmed', 'Confirmed', 'Scheduled'].includes(t.visit_status) && (
+                            <button
+                              onClick={() => handleUpdateHomeTrialStatus(t.id, 'Optometrist On the Way')}
+                              style={{
+                                padding: '0.45rem 0.85rem',
+                                background: '#ede9fe',
+                                color: '#5b21b6',
+                                border: '1px solid #ddd6fe',
+                                borderRadius: '6px',
+                                fontSize: '0.76rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              🚗 On the Way
+                            </button>
+                          )}
+                          {['Optometrist On the Way', 'Dispatched'].includes(t.visit_status) && (
+                            <button
+                              onClick={() => handleUpdateHomeTrialStatus(t.id, 'Examination in Progress')}
+                              style={{
+                                padding: '0.45rem 0.85rem',
+                                background: '#e0f2fe',
+                                color: '#0369a1',
+                                border: '1px solid #bae6fd',
+                                borderRadius: '6px',
+                                fontSize: '0.76rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              ▶ Start Trial
+                            </button>
+                          )}
+                          {['Examination in Progress', 'In Progress', 'Trial In Progress'].includes(t.visit_status) && (
+                            <button
+                              onClick={() => handleUpdateHomeTrialStatus(t.id, 'Examination Completed')}
+                              style={{
+                                padding: '0.45rem 0.85rem',
+                                background: '#15803d',
+                                color: '#ffffff',
+                                border: 'none',
+                                borderRadius: '6px',
+                                fontSize: '0.76rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              ✓ Complete Service
+                            </button>
                           )}
 
                           {(t.visit_status === 'Accepted' || t.visit_status === 'Scheduled') && (
@@ -4128,7 +4421,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                             </button>
                           )}
 
-                          {(t.visit_status === 'In Progress' || t.visit_status === 'Accepted' || t.visit_status === 'Scheduled') && (
+                          {['In Progress', 'Examination in Progress', 'Accepted', 'Scheduled', 'Appointment Confirmed'].includes(t.visit_status) && (
                             <button
                               onClick={() => {
                                 setFinalFrameModal(t);
@@ -4178,16 +4471,27 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                       </div>
                     </div>
                   ))}
+                  {homeTrials.length > visibleTrialsCount && (
+                    <div style={{ textAlign: 'center', marginTop: '0.5rem' }}>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleTrialsCount((c) => c + 25)}
+                        style={{ padding: '0.55rem 1.35rem', background: '#eff6ff', color: '#0f2a56', border: '1px solid #bfdbfe', borderRadius: '8px', fontWeight: 700, fontSize: '0.84rem', cursor: 'pointer' }}
+                      >
+                        Load 25 More Home Trials ({homeTrials.length - visibleTrialsCount} remaining)
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           )}
 
-          {/* TAB: IN-SHOP OPTOMETRISTS & VISION TESTS (Service B) */}
-          {activeTab === 'vision_tests' && (
+          {/* TAB: IN-SHOP OPTOMETRISTS, HOME EYE TEST APPOINTMENTS & OPTOMETRY ASSIGNMENTS */}
+          {['vision_tests', 'home_eye_tests'].includes(activeTab) && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
               {/* SECTION 1: IN-SHOP OPTOMETRISTS (Shop Owner Administration) */}
-              {!isOptometrist && (
+              {!isOptometrist && activeTab === 'vision_tests' && (
                 <div style={{ background: '#ffffff', padding: '1.75rem', borderRadius: '14px', border: '1px solid #e2e8f0', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '12px' }}>
                     <div>
@@ -4362,63 +4666,117 @@ export default function ShopDashboard({ shopUser, onLogout }) {
               </div>
             )}
 
-              {/* SECTION 2: VISION TEST APPOINTMENTS */}
+              {/* SECTION 2: DEDICATED OPTOMETRY SECTION (Service A & Service B Clinical Review) */}
               <div style={{ background: '#ffffff', padding: '1.75rem', borderRadius: '14px', border: '1px solid #e2e8f0', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem', flexWrap: 'wrap', gap: '12px' }}>
                   <div>
                     <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <Eye size={22} color="#0f2a56" />
-                      Home Vision Testing Bookings (Service B)
+                      {activeTab === 'home_eye_tests' ? 'Home Eye Test Appointments (Service A)' : 'Optometry Assignments & Clinical Console (Service A & B)'}
                     </h2>
                     <p style={{ margin: '4px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
-                      Refraction examination requests. Assign your store optometrist and record confirmed prescriptions.
+                      {activeTab === 'home_eye_tests'
+                        ? 'Customer doorstep eye test appointments received by your optical shop. Accept requests manually, assign an optometrist, and progress each stage.'
+                        : 'Unified clinical queue inside the Optical Store Portal. Assign optometrists, review assigned bookings, approve schedules, perform eye exams, and record findings.'}
                     </p>
                   </div>
-                  <span style={{ padding: '0.4rem 0.85rem', background: '#f1f5f9', borderRadius: '8px', fontSize: '0.82rem', fontWeight: 700, color: '#334155' }}>
-                    Total Tests: {visionTests.length}
-                  </span>
+
+                  {/* Optometrist Workspace & Service Filters */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    {!isOptometrist && (
+                      <select
+                        value={optometryDoctorFilter}
+                        onChange={(e) => setOptometryDoctorFilter(e.target.value)}
+                        style={{ padding: '0.45rem 0.75rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.80rem', fontWeight: 700, color: '#0f2a56', background: '#eff6ff' }}
+                        title="Switch Optometrist Workspace"
+                      >
+                        <option value="all">All Store Appointments</option>
+                        {doctors.map((d) => (
+                          <option key={d.id} value={String(d.id)}>Optometrist Workspace: {d.name}</option>
+                        ))}
+                      </select>
+                    )}
+                    <select
+                      value={optometryServiceFilter}
+                      onChange={(e) => setOptometryServiceFilter(e.target.value)}
+                      style={{ padding: '0.45rem 0.75rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.80rem', fontWeight: 700, color: '#334155', background: '#ffffff' }}
+                    >
+                      <option value="all">All Services (A &amp; B)</option>
+                      <option value="vision_test">Service A: Home Eye Test</option>
+                      <option value="frame_trial">Service B: Frame Trial</option>
+                      <option value="both">Combined Service A &amp; B</option>
+                    </select>
+                    <span style={{ padding: '0.45rem 0.85rem', background: '#f1f5f9', borderRadius: '8px', fontSize: '0.82rem', fontWeight: 700, color: '#334155' }}>
+                      Queue: {visionTests.filter(v => (optometryDoctorFilter === 'all' || String(v.doctor_id) === String(optometryDoctorFilter)) && (optometryServiceFilter === 'all' || (v.service_type || 'vision_test') === optometryServiceFilter)).length}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Continuous Workflow Indicator */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', padding: '0.65rem 0.9rem', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '8px', marginBottom: '1rem', fontSize: '0.75rem', color: '#1e3a8a', fontWeight: 700 }}>
+                  <span>1. Customer Booking</span><span>→</span>
+                  <span>2. Store Assigns Optometrist</span><span>→</span>
+                  <span>3. Optometrist Reviews &amp; Approves</span><span>→</span>
+                  <span>4. Appointment Scheduled</span><span>→</span>
+                  <span>5. Exam Completed &amp; Findings Saved</span>
                 </div>
 
                 {/* Disclaimers & Regulatory Banner */}
                 <div style={{ padding: '0.75rem 1rem', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '8px', marginBottom: '1.25rem', fontSize: '0.78rem', color: '#166534', lineHeight: 1.5 }}>
-                  🛡️ <strong>Clinical Refraction Standard:</strong> Camera scans calibrate physical frame dimensions and temple reach only. Confirmed eye power prescriptions (OD/OS SPH, CYL, AXIS, ADD) are recorded only by certified optometrists following an in-person refraction examination.
+                  🛡️ <strong>Clinical Refraction Standard:</strong> Camera scans calibrate physical frame dimensions and temple reach only. Confirmed eye power prescriptions (OD/OS SPH, CYL, AXIS, ADD) and examination findings are recorded only by certified optometrists following examination.
                 </div>
 
                 {loadingVisionTests ? (
-                  <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b' }}>Loading vision tests...</div>
-                ) : visionTests.length === 0 ? (
+                  <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b' }}>Loading optometry queue...</div>
+                ) : visionTests.filter(v => (optometryDoctorFilter === 'all' || String(v.doctor_id) === String(optometryDoctorFilter)) && (optometryServiceFilter === 'all' || (v.service_type || 'vision_test') === optometryServiceFilter)).length === 0 ? (
                   <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b', background: '#f8fafc', borderRadius: '10px' }}>
-                    No vision test appointment requests recorded yet.
+                    No appointments match this optometrist workspace / service filter yet.
                   </div>
                 ) : (
                   <div style={{ overflowX: 'auto' }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
                       <thead>
                         <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0', color: '#475569', fontWeight: 700 }}>
-                          <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Appointment #</th>
-                          <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Customer & Address</th>
-                          <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Scheduled Slot</th>
-                          <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Service Path</th>
+                          <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Appointment &amp; Service</th>
+                          <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Customer &amp; Patient Biometrics</th>
+                          <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Schedule</th>
+                          <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Requirements &amp; Frames</th>
                           <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Assigned Optometrist</th>
-                          <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Status</th>
-                          <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Actions</th>
+                          <th style={{ padding: '0.85rem 1rem', textAlign: 'left' }}>Status &amp; Findings</th>
+                          <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Optometry Actions</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {visionTests.map((v) => (
+                        {visionTests
+                          .filter(v => (optometryDoctorFilter === 'all' || String(v.doctor_id) === String(optometryDoctorFilter)) && (activeTab === 'home_eye_tests' ? (v.service_type !== 'frame_trial') : (optometryServiceFilter === 'all' || (v.service_type || 'vision_test') === optometryServiceFilter)))
+                          .slice(0, visibleVisionTestsCount)
+                          .map((v) => (
                           <tr key={v.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                             <td style={{ padding: '0.85rem 1rem' }}>
                               <div style={{ fontWeight: 800, color: '#0284c7' }}>#{v.appointment_id}</div>
-                              <div style={{ fontSize: '0.72rem', color: '#64748b' }}>{v.created_at}</div>
+                              <span style={{ display: 'inline-block', marginTop: '3px', padding: '2px 7px', borderRadius: '6px', fontSize: '0.68rem', fontWeight: 800, background: v.service_type === 'frame_trial' ? '#f3e8ff' : '#dbeafe', color: v.service_type === 'frame_trial' ? '#6b21a8' : '#1e40af' }}>
+                                {v.service_type === 'frame_trial' ? 'Service B: Frame Trial' : v.service_type === 'both' ? 'Service A & B' : 'Service A: Eye Test'}
+                              </span>
+                              <div style={{ fontSize: '0.70rem', color: '#64748b', marginTop: '2px' }}>{v.created_at}</div>
                             </td>
 
                             <td style={{ padding: '0.85rem 1rem' }}>
-                              <div style={{ fontWeight: 800, color: '#0f172a' }}>{v.customer_name}</div>
+                              <div style={{ fontWeight: 800, color: '#0f172a' }}>
+                                {v.customer_name} {v.customer_id ? <span style={{ fontSize: '0.70rem', color: '#0284c7' }}>(ID #{v.customer_id})</span> : null}
+                              </div>
                               <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{v.customer_phone}</div>
+                              <div style={{ fontSize: '0.72rem', fontWeight: 700, color: v.payment_status === 'Paid' ? '#15803d' : '#b45309', marginTop: '2px' }}>
+                                Fee: ₹{v.consultation_fee || 299} ({v.payment_status || 'Pending'})
+                              </div>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.74rem', color: '#334155', marginTop: '2px' }}>
                                 <MapPin size={12} color="#0f2a56" />
-                                <span>{v.customer_address}</span>
+                                <span>{v.customer_address || 'Address provided on file'}</span>
                               </div>
+                              {(v.face_shape || v.ipd_mm) && (
+                                <div style={{ fontSize: '0.70rem', color: '#0f2a56', fontWeight: 700, marginTop: '3px' }}>
+                                  Biometrics: {v.face_shape || '—'} Face • IPD {v.ipd_mm || '—'} mm
+                                </div>
+                              )}
                             </td>
 
                             <td style={{ padding: '0.85rem 1rem' }}>
@@ -4427,14 +4785,16 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                             </td>
 
                             <td style={{ padding: '0.85rem 1rem' }}>
-                              {v.has_prescription && !v.prescription_data ? (
-                                <span style={{ padding: '2px 8px', borderRadius: '4px', background: '#e0f2fe', color: '#0369a1', fontSize: '0.72rem', fontWeight: 700 }}>
-                                  Option 1: Existing Rx Provided
-                                </span>
-                              ) : (
-                                <span style={{ padding: '2px 8px', borderRadius: '4px', background: '#fef3c7', color: '#b45309', fontSize: '0.72rem', fontWeight: 700 }}>
-                                  Option 2: In-Person Refraction Exam
-                                </span>
+                              <div style={{ fontSize: '0.74rem', fontWeight: 700, color: '#334155' }}>
+                                {v.purpose || (v.has_prescription ? 'Existing Rx Verification' : 'In-Person Refraction Exam')}
+                              </div>
+                              {v.selected_frames && v.selected_frames.length > 0 && (
+                                <div style={{ fontSize: '0.70rem', color: '#0369a1', marginTop: '3px' }}>
+                                  Trial Frames ({v.selected_frames.length}): {v.selected_frames.map(f => f.name).slice(0, 2).join(', ')}
+                                </div>
+                              )}
+                              {v.additional_message && (
+                                <div style={{ fontSize: '0.70rem', color: '#64748b', marginTop: '2px', fontStyle: 'italic' }}>{v.additional_message}</div>
                               )}
                             </td>
 
@@ -4442,7 +4802,7 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                               {v.doctor_name && v.doctor_name !== 'Unassigned' ? (
                                 <div style={{ fontWeight: 700, color: '#0f2a56' }}>{v.doctor_name}</div>
                               ) : (
-                                <span style={{ color: '#94a3b8', fontStyle: 'italic', fontSize: '0.78rem' }}>Unassigned</span>
+                                <span style={{ color: '#b45309', fontWeight: 700, fontSize: '0.76rem' }}>⚠ Needs Assignment</span>
                               )}
                             </td>
 
@@ -4455,14 +4815,21 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                 background:
                                   v.visit_status === 'Completed' ? '#dcfce7' :
                                   v.visit_status === 'Rejected' ? '#fee2e2' :
+                                  v.visit_status === 'In Progress' ? '#e0e7ff' :
                                   (v.visit_status === 'Scheduled' || v.visit_status === 'Confirmed' || v.visit_status === 'Approved') ? '#e0f2fe' : '#fef3c7',
                                 color:
                                   v.visit_status === 'Completed' ? '#15803d' :
                                   v.visit_status === 'Rejected' ? '#b91c1c' :
+                                  v.visit_status === 'In Progress' ? '#4338ca' :
                                   (v.visit_status === 'Scheduled' || v.visit_status === 'Confirmed' || v.visit_status === 'Approved') ? '#0369a1' : '#b45309'
                               }}>
                                 {v.visit_status}
                               </span>
+                              {v.doctor_notes && (
+                                <div style={{ fontSize: '0.70rem', color: '#166534', marginTop: '3px' }}>
+                                  Findings: {v.doctor_notes}
+                                </div>
+                              )}
                               {v.rejection_reason && (
                                 <div style={{ fontSize: '0.70rem', color: '#b91c1c', fontStyle: 'italic', marginTop: '3px' }}>
                                   Reason: "{v.rejection_reason}"
@@ -4472,8 +4839,47 @@ export default function ShopDashboard({ shopUser, onLogout }) {
 
                             <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-end' }}>
-                                {!isOptometrist && (v.visit_status === 'Pending' || v.visit_status === 'Requested') && (
-                                  <div style={{ display: 'flex', gap: '4px' }}>
+                                {!isOptometrist && (
+                                  <button
+                                    onClick={() => {
+                                      setAssignDoctorModal(v);
+                                      setSelectedDoctorIdToAssign(v.doctor_id ? String(v.doctor_id) : (doctors[0]?.id ? String(doctors[0].id) : ''));
+                                    }}
+                                    style={{
+                                      padding: '4px 10px',
+                                      background: v.doctor_id ? '#f1f5f9' : '#eff6ff',
+                                      border: `1px solid ${v.doctor_id ? '#cbd5e1' : '#93c5fd'}`,
+                                      borderRadius: '6px',
+                                      fontSize: '0.74rem',
+                                      fontWeight: 700,
+                                      color: '#0f2a56',
+                                      cursor: 'pointer'
+                                    }}
+                                  >
+                                    {v.doctor_name && v.doctor_name !== 'Unassigned' ? 'Reassign Optometrist' : 'Assign Optometrist'}
+                                  </button>
+                                )}
+
+                                {['Pending', 'Pending Review', 'Pending Store Review', 'Pending Shop Confirmation', 'Shop Accepted', 'Optometrist Assigned', 'Pending Optometrist Approval', 'Requested'].includes(v.visit_status || v.status) && (
+                                  <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                                    {!['Shop Accepted', 'Optometrist Assigned', 'Pending Optometrist Approval'].includes(v.visit_status || v.status) && (
+                                      <button
+                                        onClick={() => handleUpdateVisionTestStatus(v.id, 'Shop Accepted')}
+                                        style={{
+                                          padding: '4px 8px',
+                                          background: '#0f2a56',
+                                          color: '#ffffff',
+                                          border: 'none',
+                                          borderRadius: '6px',
+                                          fontSize: '0.74rem',
+                                          fontWeight: 800,
+                                          cursor: 'pointer'
+                                        }}
+                                        title="Store owner accepts customer booking request"
+                                      >
+                                        ✓ Accept Request
+                                      </button>
+                                    )}
                                     <button
                                       onClick={() => handleUpdateVisionTestStatus(v.id, 'Approved')}
                                       style={{
@@ -4486,8 +4892,9 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                         fontWeight: 800,
                                         cursor: 'pointer'
                                       }}
+                                      title="Optometrist reviews, approves & confirms appointment"
                                     >
-                                      ✓ Approve
+                                      ✓ Approve &amp; Confirm
                                     </button>
                                     <button
                                       onClick={() => setVisionTestRejectionModal(v)}
@@ -4507,30 +4914,44 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                   </div>
                                 )}
 
-                                {!isOptometrist && (
-                                  <button
-                                    onClick={() => {
-                                      setAssignDoctorModal(v);
-                                      setSelectedDoctorIdToAssign(v.doctor_id ? String(v.doctor_id) : (doctors[0]?.id ? String(doctors[0].id) : ''));
-                                    }}
-                                    style={{
-                                      padding: '4px 10px',
-                                      background: '#f1f5f9',
-                                      border: '1px solid #cbd5e1',
-                                      borderRadius: '6px',
-                                      fontSize: '0.74rem',
-                                      fontWeight: 700,
-                                      color: '#334155',
-                                      cursor: 'pointer'
-                                    }}
-                                  >
-                                    {v.doctor_name && v.doctor_name !== 'Unassigned' ? 'Reassign Optometrist' : 'Assign Optometrist'}
-                                  </button>
+                                {['Scheduled', 'Confirmed', 'Appointment Accepted', 'Appointment Confirmed'].includes(v.visit_status) && (
+                                  <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                                    <button
+                                      onClick={() => handleUpdateVisionTestStatus(v.id, 'Optometrist On the Way')}
+                                      style={{
+                                        padding: '4px 10px',
+                                        background: '#ede9fe',
+                                        color: '#5b21b6',
+                                        border: '1px solid #ddd6fe',
+                                        borderRadius: '6px',
+                                        fontSize: '0.74rem',
+                                        fontWeight: 800,
+                                        cursor: 'pointer'
+                                      }}
+                                    >
+                                      🚗 On the Way
+                                    </button>
+                                    <button
+                                      onClick={() => handleUpdateVisionTestStatus(v.id, 'Examination in Progress')}
+                                      style={{
+                                        padding: '4px 10px',
+                                        background: '#e0f2fe',
+                                        color: '#0369a1',
+                                        border: '1px solid #bae6fd',
+                                        borderRadius: '6px',
+                                        fontSize: '0.74rem',
+                                        fontWeight: 800,
+                                        cursor: 'pointer'
+                                      }}
+                                    >
+                                      ▶ Start Exam
+                                    </button>
+                                  </div>
                                 )}
 
-                                {(v.visit_status === 'Scheduled' || v.visit_status === 'Confirmed') && (
+                                {v.visit_status === 'Optometrist On the Way' && (
                                   <button
-                                    onClick={() => handleUpdateVisionTestStatus(v.id, 'In Progress')}
+                                    onClick={() => handleUpdateVisionTestStatus(v.id, 'Examination in Progress')}
                                     style={{
                                       padding: '4px 10px',
                                       background: '#e0f2fe',
@@ -4546,9 +4967,9 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                                   </button>
                                 )}
 
-                                {v.visit_status === 'In Progress' && (
+                                {['In Progress', 'Examination in Progress'].includes(v.visit_status) && (
                                   <button
-                                    onClick={() => handleUpdateVisionTestStatus(v.id, 'Completed')}
+                                    onClick={() => handleUpdateVisionTestStatus(v.id, 'Examination Completed')}
                                     style={{
                                       padding: '4px 10px',
                                       background: '#fef3c7',
@@ -4609,11 +5030,102 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                         ))}
                       </tbody>
                     </table>
+                    {(() => {
+                      const filteredVt = visionTests.filter(v => (optometryDoctorFilter === 'all' || String(v.doctor_id) === String(optometryDoctorFilter)) && (activeTab === 'home_eye_tests' ? (v.service_type !== 'frame_trial') : (optometryServiceFilter === 'all' || (v.service_type || 'vision_test') === optometryServiceFilter)));
+                      return filteredVt.length > visibleVisionTestsCount ? (
+                        <div style={{ textAlign: 'center', marginTop: '1rem' }}>
+                          <button
+                            type="button"
+                            onClick={() => setVisibleVisionTestsCount((c) => c + 25)}
+                            style={{ padding: '0.55rem 1.35rem', background: '#eff6ff', color: '#0f2a56', border: '1px solid #bfdbfe', borderRadius: '8px', fontWeight: 700, fontSize: '0.84rem', cursor: 'pointer' }}
+                          >
+                            Load 25 More Appointments ({filteredVt.length - visibleVisionTestsCount} remaining)
+                          </button>
+                        </div>
+                      ) : null;
+                    })()}
                   </div>
                 )}
               </div>
             </div>
           )}
+
+          {/* TAB: COMPLETED SERVICES (Delivered Orders + Completed Home Eye Tests & Trials) */}
+          {activeTab === 'completed_services' && (() => {
+            const doneOrders = orders.filter((o) => ['Delivered', 'Completed', 'Customer Received'].includes(o.status));
+            const doneTests = visionTests.filter((v) => ['Completed', 'Examination Completed'].includes(v.visit_status) || v.status === 'Completed');
+            const doneTrials = homeTrials.filter((t) => ['Completed', 'Examination Completed'].includes(t.visit_status) || t.status === 'Completed');
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                <div style={{ background: '#ffffff', padding: '1.75rem', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
+                  <h2 style={{ margin: '0 0 0.35rem 0', fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <CheckCircle2 size={22} color="#15803d" />
+                    Completed Services Archive
+                  </h2>
+                  <p style={{ margin: '0 0 1.25rem 0', fontSize: '0.85rem', color: '#64748b' }}>
+                    All delivered orders, completed home eye examinations with stored findings, and finished home frame trials.
+                  </p>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.25rem' }}>
+                    <div style={{ padding: '1rem', borderRadius: '10px', background: '#f0fdf4', border: '1px solid #bbf7d0' }}>
+                      <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#166534' }}>Delivered Orders</div>
+                      <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#15803d' }}>{doneOrders.length}</div>
+                    </div>
+                    <div style={{ padding: '1rem', borderRadius: '10px', background: '#eff6ff', border: '1px solid #bfdbfe' }}>
+                      <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#1e40af' }}>Completed Eye Examinations</div>
+                      <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#1d4ed8' }}>{doneTests.length}</div>
+                    </div>
+                    <div style={{ padding: '1rem', borderRadius: '10px', background: '#faf5ff', border: '1px solid #e9d5ff' }}>
+                      <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#6b21a8' }}>Completed Frame Trials</div>
+                      <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#7e22ce' }}>{doneTrials.length}</div>
+                    </div>
+                  </div>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                      <thead>
+                        <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0', color: '#475569' }}>
+                          <th style={{ padding: '0.75rem 1rem', textAlign: 'left' }}>Service / Reference</th>
+                          <th style={{ padding: '0.75rem 1rem', textAlign: 'left' }}>Customer</th>
+                          <th style={{ padding: '0.75rem 1rem', textAlign: 'left' }}>Details &amp; Outcome</th>
+                          <th style={{ padding: '0.75rem 1rem', textAlign: 'left' }}>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {doneOrders.map((o) => (
+                          <tr key={`done-ord-${o.id}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '0.75rem 1rem', fontWeight: 800, color: '#0f2a56' }}>Order #{o.order_number}</td>
+                            <td style={{ padding: '0.75rem 1rem' }}>{o.customer_name} ({o.customer_phone})</td>
+                            <td style={{ padding: '0.75rem 1rem' }}>{o.product_name} — ₹{o.total_amount}</td>
+                            <td style={{ padding: '0.75rem 1rem' }}><span style={{ padding: '3px 9px', borderRadius: '999px', background: '#dcfce7', color: '#15803d', fontSize: '0.74rem', fontWeight: 800 }}>{o.status}</span></td>
+                          </tr>
+                        ))}
+                        {doneTests.map((v) => (
+                          <tr key={`done-vt-${v.id}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '0.75rem 1rem', fontWeight: 800, color: '#1d4ed8' }}>Exam #{v.appointment_id}</td>
+                            <td style={{ padding: '0.75rem 1rem' }}>{v.customer_name} ({v.customer_phone})</td>
+                            <td style={{ padding: '0.75rem 1rem' }}>
+                              Optometrist: {v.doctor_name || 'In-Shop'} {v.doctor_notes ? `• ${v.doctor_notes}` : ''}
+                            </td>
+                            <td style={{ padding: '0.75rem 1rem' }}><span style={{ padding: '3px 9px', borderRadius: '999px', background: '#dcfce7', color: '#15803d', fontSize: '0.74rem', fontWeight: 800 }}>{v.visit_status || v.status}</span></td>
+                          </tr>
+                        ))}
+                        {doneTrials.map((t) => (
+                          <tr key={`done-ft-${t.id}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '0.75rem 1rem', fontWeight: 800, color: '#7e22ce' }}>Trial #{t.appointment_id}</td>
+                            <td style={{ padding: '0.75rem 1rem' }}>{t.customer_name} ({t.customer_phone})</td>
+                            <td style={{ padding: '0.75rem 1rem' }}>{t.selected_frames_count || 0} frame(s) tried on {t.appointment_date}</td>
+                            <td style={{ padding: '0.75rem 1rem' }}><span style={{ padding: '3px 9px', borderRadius: '999px', background: '#dcfce7', color: '#15803d', fontSize: '0.74rem', fontWeight: 800 }}>{t.visit_status || t.status}</span></td>
+                          </tr>
+                        ))}
+                        {doneOrders.length === 0 && doneTests.length === 0 && doneTrials.length === 0 && (
+                          <tr><td colSpan="4" style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No completed services recorded yet.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* TAB: RECEIPTS & BILLING CENTER (Part 1, 2, 4) */}
           {activeTab === 'receipts' && (
@@ -5310,6 +5822,104 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                   </>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* TAB: CUSTOMER DIRECTORY (Shop-Scoped Customers, Contacts, Addresses & Biometrics) */}
+          {activeTab === 'customers' && (
+            <div style={{ background: '#ffffff', padding: '1.75rem', borderRadius: '14px', border: '1px solid #e2e8f0', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '12px' }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Users size={22} color="#0f2a56" />
+                    Registered Store Customers ({customers.length})
+                  </h2>
+                  <p style={{ margin: '4px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>
+                    Customers who have placed frame orders or booked home eye tests / frame trials with your optical shop.
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    placeholder="Search name, ID, phone, or city..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    style={{ padding: '0.45rem 0.75rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.82rem', minWidth: '220px' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={fetchCustomers}
+                    style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '0.45rem 0.85rem', background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: '8px', fontSize: '0.80rem', fontWeight: 700, color: '#0f2a56', cursor: 'pointer' }}
+                  >
+                    <RefreshCw size={14} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {customers.length === 0 ? (
+                <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b', background: '#f8fafc', borderRadius: '10px' }}>
+                  No customers have ordered or booked an appointment with your optical store yet.
+                </div>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+                    <thead>
+                      <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0', color: '#475569', fontWeight: 700 }}>
+                        <th style={{ padding: '0.75rem 0.85rem', textAlign: 'left' }}>Customer ID &amp; Name</th>
+                        <th style={{ padding: '0.75rem 0.85rem', textAlign: 'left' }}>Contact Details</th>
+                        <th style={{ padding: '0.75rem 0.85rem', textAlign: 'left' }}>Residential Address</th>
+                        <th style={{ padding: '0.75rem 0.85rem', textAlign: 'left' }}>Face Fit Biometrics</th>
+                        <th style={{ padding: '0.75rem 0.85rem', textAlign: 'right' }}>Store Activity</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {customers
+                        .filter((c) => {
+                          const q = (searchQuery || '').trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            String(c.id || '').includes(q) ||
+                            (c.name || '').toLowerCase().includes(q) ||
+                            (c.mobile || '').toLowerCase().includes(q) ||
+                            (c.email || '').toLowerCase().includes(q) ||
+                            (c.address || '').toLowerCase().includes(q)
+                          );
+                        })
+                        .map((c) => {
+                          const custOrdersCount = orders.filter((o) => o.customer_id === c.id || (c.mobile && o.customer_phone && o.customer_phone.endsWith(c.mobile.slice(-10)))).length;
+                          const custApptsCount = visionTests.filter((v) => v.customer_id === c.id || (c.mobile && v.customer_phone && v.customer_phone.endsWith(c.mobile.slice(-10)))).length;
+                          return (
+                            <tr key={c.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '0.75rem 0.85rem' }}>
+                                <div style={{ fontWeight: 800, color: '#0f172a' }}>
+                                  {c.name} <span style={{ color: '#0284c7', fontSize: '0.74rem' }}>(ID #{c.id})</span>
+                                </div>
+                                <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Registered: {c.created_at || '—'}</div>
+                              </td>
+                              <td style={{ padding: '0.75rem 0.85rem' }}>
+                                <div style={{ fontWeight: 700, color: '#334155' }}>{c.mobile}</div>
+                                <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{c.email}</div>
+                              </td>
+                              <td style={{ padding: '0.75rem 0.85rem', color: '#334155', maxWidth: '240px' }}>
+                                {c.address || 'Not provided'}
+                              </td>
+                              <td style={{ padding: '0.75rem 0.85rem', fontSize: '0.76rem', color: '#0f2a56' }}>
+                                <div>Shape: <strong>{c.face_shape || 'Not scanned'}</strong></div>
+                                {c.ipd_mm && <div>IPD: <strong>{c.ipd_mm} mm</strong></div>}
+                                {c.skin_tone && <div style={{ color: '#64748b' }}>{c.skin_tone} ({c.undertone || 'Neutral'})</div>}
+                              </td>
+                              <td style={{ padding: '0.75rem 0.85rem', textAlign: 'right' }}>
+                                <div style={{ fontWeight: 700, color: '#0f2a56' }}>{custOrdersCount} Order(s)</div>
+                                <div style={{ fontSize: '0.74rem', color: '#0369a1', fontWeight: 700 }}>{custApptsCount} Appointment(s)</div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 
@@ -6760,18 +7370,35 @@ export default function ShopDashboard({ shopUser, onLogout }) {
                 <label style={{ display: 'block', fontSize: '0.80rem', fontWeight: 700, color: '#0f172a', marginBottom: '4px' }}>
                   Choose Optometrist
                 </label>
-                <select
-                  value={selectedDoctorIdToAssign}
-                  onChange={(e) => setSelectedDoctorIdToAssign(e.target.value)}
-                  style={{ width: '100%', padding: '0.65rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
-                >
-                  <option value="">-- Select Optometrist --</option>
-                  {doctors.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name} ({d.qualification || 'Optometrist'}) - {d.available_days || 'Mon-Sat'}
-                    </option>
-                  ))}
-                </select>
+                {doctors.length === 0 ? (
+                  <div style={{ padding: '0.85rem', borderRadius: '8px', background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', fontSize: '0.80rem' }}>
+                    <div style={{ fontWeight: 700, marginBottom: '6px' }}>No in-shop optometrists registered yet for this store.</div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAssignDoctorModal(null);
+                        setActiveTab('vision_tests');
+                        setShowAddDoctorModal(true);
+                      }}
+                      style={{ padding: '0.45rem 0.85rem', background: '#0f2a56', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer' }}
+                    >
+                      + Add In-Shop Optometrist
+                    </button>
+                  </div>
+                ) : (
+                  <select
+                    value={selectedDoctorIdToAssign}
+                    onChange={(e) => setSelectedDoctorIdToAssign(e.target.value)}
+                    style={{ width: '100%', padding: '0.65rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+                  >
+                    <option value="">-- Select Optometrist --</option>
+                    {doctors.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name} ({d.qualification || 'Optometrist'}) - {d.available_days || 'Mon-Sat'}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>

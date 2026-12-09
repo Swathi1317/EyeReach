@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 from ..db.database import get_db
 from ..db.models import Customer, Product, Shop, Order, CustomerFramePick, CartItem, CustomerNotification, Appointment, Doctor, LensProduct, CustomerRequirement
+from ..utils.status_history import unpack_status_history, append_status_history
 
 logger = logging.getLogger(__name__)
 
@@ -635,7 +636,8 @@ def place_order(
         quantity=req.quantity,
         unit_price=prod.price,
         total_amount=total,
-        status="Confirmed",
+        status="Order Placed",
+        status_history_json=append_status_history(None, "Order Placed", "Waiting for Store Approval"),
         notes=req.notes or "Ordered via SmartFrame AI customer boutique."
     )
 
@@ -1582,6 +1584,7 @@ def save_customer_requirements(
                 appointment_type="home_testing",
                 service_type=service_kind,
                 shop_id=target_shop.id if target_shop else 1,
+                customer_id=cust.id if cust else None,
                 full_name=cust.name,
                 mobile_number=clean_mob,
                 email=cust.email,
@@ -1591,10 +1594,11 @@ def save_customer_requirements(
                 purpose="Combined Frames & Home Vision Examination",
                 additional_message=f"Purposes: {', '.join(req.purposes)}. Followups: {json.dumps(req.purpose_followups or {})}",
                 status="Pending",
-                visit_status="Pending",
+                visit_status="Pending Shop Confirmation",
+                status_history_json=append_status_history(None, "Appointment Requested", "Pending Shop Confirmation"),
                 verification_status=new_req.verification_status,
                 raw_ocr_json=new_req.raw_ocr_json,
-                doctor_id=avail_docs[0].id if avail_docs else None,
+                doctor_id=None,
                 has_prescription=req.prescription_entry_type in ["upload", "upload_ocr", "manual"] or bool(req.prescription_file_url),
                 prescription_file=req.prescription_file_url,
                 prescription_data_json=json.dumps(req.manual_prescription) if req.manual_prescription else None,
@@ -2318,20 +2322,11 @@ def checkout_cart(
     if not cart_items:
         raise HTTPException(status_code=400, detail="Your cart is empty. Add frames before checking out.")
 
-    # Validate all cart items have answered required questions
+    # Optional questionnaire linkage (never block direct Option A frame purchase)
     for item in cart_items:
         prod = item.product
         if not prod or not prod.is_active:
             continue
-        has_req = bool(item.requirement_id)
-        if not has_req:
-            cand_req = db.query(CustomerRequirement).filter(CustomerRequirement.customer_id == cust.id).first()
-            has_req = bool(cand_req)
-        if not has_req:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Please complete the required questionnaire for '{prod.name}' before placing your order."
-            )
 
     cust_name = req.customer_name.strip() if req.customer_name else cust.name
     cust_phone = req.customer_phone.strip() if req.customer_phone else cust.mobile
@@ -2432,6 +2427,7 @@ def checkout_cart(
 
         formatted_notes = " ".join(notes_parts) if notes_parts else (req.notes or f"Order placed via EyeReach Multi-Shop Boutique. Supplier: {prod.shop.shop_name}.")
 
+        from ..utils.status_history import append_status_history
         order_num = f"ORD-{datetime.datetime.utcnow().strftime('%Y%m%d%H%M%S')}-{prod.id}-{prod.shop_id}-{secrets.token_hex(2)}"
         new_order = Order(
             order_number=order_num,
@@ -2448,6 +2444,7 @@ def checkout_cart(
             unit_price=prod.price,
             total_amount=round(prod.price * qty, 2),
             status="Order Placed",
+            status_history_json=append_status_history(None, "Order Placed", "Waiting for Store Approval"),
             has_prescription=order_has_rx,
             prescription_url=order_rx_url,
             prescription_text=order_rx_text,
@@ -2522,9 +2519,10 @@ def get_customer_orders(
     clean_mob = re.sub(r"\D", "", cust.mobile)[-10:] if cust.mobile else ""
     orders = db.query(Order).filter(
         (Order.customer_id == cust.id) |
-        (Order.customer_phone.endswith(clean_mob) if clean_mob else False)
+        ((Order.customer_id == None) & (Order.customer_phone.endswith(clean_mob) if clean_mob else False))
     ).order_by(Order.created_at.desc()).all()
 
+    from ..utils.status_history import unpack_status_history
     results = []
     for o in orders:
         results.append({
@@ -2537,6 +2535,7 @@ def get_customer_orders(
             "unit_price": o.unit_price,
             "total_amount": o.total_amount,
             "status": o.status,
+            "status_history": unpack_status_history(o.status_history_json, o.status, o.created_at),
             "rejection_reason": o.rejection_reason,
             "shop_id": o.shop_id,
             "shop_name": o.shop.shop_name if o.shop else "Optical Boutique",
@@ -2547,6 +2546,7 @@ def get_customer_orders(
             "has_prescription": o.has_prescription,
             "prescription_text": o.prescription_text,
             "is_home_trial": o.is_home_trial,
+            "is_vision_test_required": o.is_vision_test_required,
             "payment_method": o.payment_method or "Cash on Delivery",
             "payment_status": o.payment_status or "Pending",
             "transaction_id": o.transaction_id,
@@ -2806,8 +2806,10 @@ def book_home_service(
         target_shop = db.query(Shop).filter(Shop.id == req.shop_id).first()
     if not target_shop and frames:
         first_frame = frames[0]
+        if first_frame.get("shop_id"):
+            target_shop = db.query(Shop).filter(Shop.id == int(first_frame.get("shop_id"))).first()
         pid = first_frame.get("product_id") or first_frame.get("id")
-        if pid:
+        if not target_shop and pid:
             query = db.query(Product)
             if str(pid).isdigit():
                 p = query.filter((Product.id == int(pid)) | (Product.product_id == str(pid))).first()
@@ -2847,6 +2849,7 @@ def book_home_service(
             appointment_type="home_testing",
             service_type="frame_trial",
             shop_id=target_shop.id if target_shop else 1,
+            customer_id=cust.id if cust else None,
             full_name=req.full_name.strip(),
             mobile_number=req.mobile_number.strip(),
             email=req.email.strip(),
@@ -2857,7 +2860,8 @@ def book_home_service(
             purpose="Frame Trial at Home (Up to 10 Frames)",
             additional_message=req.additional_message.strip() if req.additional_message else None,
             status="Pending",
-            visit_status="Pending",
+            visit_status="Pending Shop Confirmation",
+            status_history_json=append_status_history(None, "Appointment Requested", "Pending Shop Confirmation"),
             has_prescription=False,
             prescription_file=None,
             prescription_data_json=None,
@@ -2922,6 +2926,7 @@ def book_home_service(
             appointment_type="home_testing",
             service_type="vision_test",
             shop_id=target_shop.id if target_shop else 1,
+            customer_id=cust.id if cust else None,
             full_name=req.full_name.strip(),
             mobile_number=req.mobile_number.strip(),
             email=req.email.strip(),
@@ -2932,7 +2937,8 @@ def book_home_service(
             purpose="Home Vision Test",
             additional_message=req.additional_message.strip() if req.additional_message else None,
             status="Pending",
-            visit_status="Pending",
+            visit_status="Pending Shop Confirmation",
+            status_history_json=append_status_history(None, "Appointment Requested", "Pending Shop Confirmation"),
             has_prescription=req.has_prescription,
             prescription_file=req.prescription_file,
             prescription_data_json=json.dumps(req.prescription_data) if req.prescription_data else None,
@@ -2948,7 +2954,7 @@ def book_home_service(
             head_circumference_cm=fa.get("head_circumference_cm"),
             face_sketch_image=fa.get("face_sketch_image"),
             face_analysis_summary=fa.get("face_analysis_summary") or "Facial scan measurements for physical frame size verification only.",
-            doctor_id=doc.id if doc else None
+            doctor_id=None
         )
         db.add(new_appt)
 
@@ -2999,6 +3005,7 @@ def book_home_service(
             appointment_type="home_testing",
             service_type="frame_trial",
             shop_id=target_shop.id if target_shop else 1,
+            customer_id=cust.id if cust else None,
             full_name=req.full_name.strip(),
             mobile_number=req.mobile_number.strip(),
             email=req.email.strip(),
@@ -3009,7 +3016,8 @@ def book_home_service(
             purpose="Frame Trial at Home (Up to 10 Frames)",
             additional_message=req.additional_message.strip() if req.additional_message else None,
             status="Pending",
-            visit_status="Pending",
+            visit_status="Pending Shop Confirmation",
+            status_history_json=append_status_history(None, "Appointment Requested", "Pending Shop Confirmation"),
             has_prescription=False,
             prescription_file=None,
             prescription_data_json=None,
@@ -3035,6 +3043,7 @@ def book_home_service(
             appointment_type="home_testing",
             service_type="vision_test",
             shop_id=target_shop.id if target_shop else 1,
+            customer_id=cust.id if cust else None,
             full_name=req.full_name.strip(),
             mobile_number=req.mobile_number.strip(),
             email=req.email.strip(),
@@ -3045,7 +3054,8 @@ def book_home_service(
             purpose="Home Vision Test",
             additional_message=req.additional_message.strip() if req.additional_message else None,
             status="Pending",
-            visit_status="Pending",
+            visit_status="Pending Shop Confirmation",
+            status_history_json=append_status_history(None, "Appointment Requested", "Pending Shop Confirmation"),
             has_prescription=req.has_prescription,
             prescription_file=req.prescription_file,
             prescription_data_json=json.dumps(req.prescription_data) if req.prescription_data else None,
@@ -3061,7 +3071,7 @@ def book_home_service(
             head_circumference_cm=fa.get("head_circumference_cm"),
             face_sketch_image=fa.get("face_sketch_image"),
             face_analysis_summary=fa.get("face_analysis_summary") or "Facial scan measurements for physical frame size verification only.",
-            doctor_id=doc.id if doc else None
+            doctor_id=None
         )
         db.add(appt_vision)
 
@@ -3138,7 +3148,7 @@ def get_my_home_services(
     clean_mob = cust.mobile[-10:] if cust.mobile else ""
     query = db.query(Appointment).filter(
         Appointment.appointment_type == "home_testing",
-        (Appointment.mobile_number.endswith(clean_mob)) | (Appointment.email == cust.email)
+        (Appointment.customer_id == cust.id) | ((Appointment.customer_id == None) & ((Appointment.mobile_number.endswith(clean_mob)) | (Appointment.email == cust.email)))
     )
 
     appts = query.order_by(Appointment.id.desc()).all()
@@ -3159,12 +3169,15 @@ def get_my_home_services(
         results.append({
             "id": a.id,
             "appointment_id": a.appointment_id,
+            "customer_id": a.customer_id,
+            "shop_id": a.shop_id,
             "service_type": a.service_type or "both",
             "appointment_date": a.appointment_date,
             "appointment_time": a.appointment_time,
             "home_address": a.home_address,
             "status": a.status,
             "visit_status": a.visit_status or a.status,
+            "status_history": unpack_status_history(a.status_history_json, a.visit_status or a.status, a.created_at),
             "rejection_reason": a.rejection_reason,
             "final_selected_frame_id": a.final_selected_frame_id,
             "shop_name": a.shop.shop_name if a.shop else "EyeReach Partner Store",

@@ -124,10 +124,29 @@ export default function AppointmentScheduler({
 
   const selectedLocationTier = LOCATION_FEE_TIERS.find(t => t.id === serviceLocationZone) || LOCATION_FEE_TIERS[1];
 
-  // EyeReach Collection Integration
+  // EyeReach Collection & Store Integration
   const [availablePicks, setAvailablePicks] = useState([]);
   const [selectedFrameIds, setSelectedFrameIds] = useState(new Set());
   const [loadingPicks, setLoadingPicks] = useState(true);
+  const [shopsList, setShopsList] = useState([]);
+  const [selectedShopId, setSelectedShopId] = useState(() => {
+    const firstShopId = preSelectedFrames?.[0]?.shop_id;
+    return firstShopId ? String(firstShopId) : '';
+  });
+
+  // Load registered optical shops so booking goes directly to the selected shop
+  useEffect(() => {
+    axios.get(`${API_BASE}/api/customer/shops`)
+      .then((res) => {
+        const list = res.data?.shops || [];
+        setShopsList(list);
+        if (!selectedShopId && list.length > 0) {
+          const preferred = preSelectedFrames?.[0]?.shop_id;
+          setSelectedShopId(preferred ? String(preferred) : String(list[0].id));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Sync user defaults if defaultUser changes
   useEffect(() => {
@@ -156,6 +175,7 @@ export default function AppointmentScheduler({
         preMap.set(pId, {
           product_id: pId,
           id: f.id || pId,
+          shop_id: f.shop_id,
           name: f.name,
           brand: f.brand,
           shape: f.shape || f.category,
@@ -328,8 +348,14 @@ export default function AppointmentScheduler({
 
     setSubmitting(true);
     try {
+      const targetShopId = selectedShopId
+        ? Number(selectedShopId)
+        : (chosenFrames[0]?.shop_id ? Number(chosenFrames[0].shop_id) : (shopsList[0]?.id || undefined));
+
       const payload = {
         appointment_type: 'Schedule a Home Testing Appointment',
+        shop_id: targetShopId,
+        customer_id: defaultUser?.id || undefined,
         full_name: fullName.trim(),
         mobile_number: mobileNumber.trim(),
         email: email.trim(),
@@ -344,6 +370,7 @@ export default function AppointmentScheduler({
         payment_method: homeTestPaymentMethod,
         selected_frames: chosenFrames.map(f => ({
           product_id: f.product_id || f.id,
+          shop_id: f.shop_id,
           brand: f.brand,
           name: f.name,
           shape: f.shape,
@@ -403,13 +430,13 @@ export default function AppointmentScheduler({
     }
   };
 
-  // Real-time polling while appointment is Pending doctor review (Requirement 4)
+  // Real-time polling while appointment is active (Requirement 4)
   useEffect(() => {
-    if (!confirmationData?.appointment_id || confirmationData?.status !== 'Pending') return;
+    if (!confirmationData?.appointment_id || ['Completed', 'Examination Completed', 'Rejected', 'Cancelled'].includes(confirmationData?.status)) return;
     const timer = setInterval(async () => {
       try {
         const res = await axios.get(`${API_BASE}/api/appointments/${confirmationData.appointment_id}`);
-        if (res.data && res.data.status !== confirmationData.status) {
+        if (res.data && (res.data.status !== confirmationData.status || res.data.visit_status !== confirmationData.visit_status)) {
           setConfirmationData(res.data);
         }
       } catch (err) {
@@ -417,7 +444,7 @@ export default function AppointmentScheduler({
       }
     }, 5000);
     return () => clearInterval(timer);
-  }, [confirmationData?.appointment_id, confirmationData?.status]);
+  }, [confirmationData?.appointment_id, confirmationData?.status, confirmationData?.visit_status]);
 
   const handleCopyAppointmentId = () => {
     if (confirmationData?.appointment_id) {
@@ -1831,8 +1858,38 @@ export default function AppointmentScheduler({
                   gap: '8px'
                 }}>
                   <Calendar size={18} color="#2563eb" />
-                  5. Select Date and Time
+                  5. Select Optical Shop, Date and Time
                 </h3>
+
+                {shopsList.length > 0 && (
+                  <div style={{ marginBottom: '1rem' }}>
+                    <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: '#0f2a56', marginBottom: '6px' }}>
+                      Optical Shop / Dispensary <span style={{ color: '#ef4444' }}>*</span>
+                    </label>
+                    <select
+                      value={selectedShopId || shopsList[0]?.id || ''}
+                      onChange={(e) => setSelectedShopId(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '0.65rem 0.75rem',
+                        borderRadius: '10px',
+                        border: '1.5px solid #93c5fd',
+                        fontSize: '0.90rem',
+                        fontWeight: 700,
+                        backgroundColor: '#eff6ff',
+                        color: '#0f172a',
+                        boxSizing: 'border-box',
+                        outline: 'none'
+                      }}
+                    >
+                      {shopsList.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.shop_name} {s.shop_address ? `— ${s.shop_address}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <div style={{
                   display: 'grid',
